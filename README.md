@@ -6,7 +6,7 @@ Native menu bar resource monitor for macOS 13 or later, on Apple silicon and Int
 
 ![MacResourceBar dashboard with system metrics, per-application usage, filters and sorting](Docs/macresourcebar-dashboard.png)
 
-Screenshots show **1.2 (build 7)**, now on `main`. The published installer is still **v1.1**; the new layouts are available when building the current source.
+Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 8)**. The published installer is still **v1.1**; the new layouts are available when building the current source.
 
 ## Install
 
@@ -15,7 +15,7 @@ Screenshots show **1.2 (build 7)**, now on `main`. The published installer is st
 3. Drag `MacResourceBar.app` into `Applications`.
 4. Launch it from `Applications`.
 
-The source tree targets **1.2 (build 7)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
+The source tree targets **1.2 (build 8)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
 
 ## Features
 
@@ -25,7 +25,7 @@ The source tree targets **1.2 (build 7)**. The download link above points to the
   - RAM
   - Disk activity
   - CPU temperature when available
-  - External disk activity when available
+  - External disk activity when available; disconnected disks automatically leave the menu bar and return on reconnection without losing their saved selection
 - Left click opens the popover.
 - Seven saved menu-bar styles, including three two-line layouts with fixed value columns. See [Menu Bar Styles](#menu-bar-styles) for actual screenshots and differences.
 - Full keeps descriptive labels; Compact uses shorter labels and rates. A narrow menu bar preserves the selected style and shows `+N` for values available in the panel, keeping network directions together.
@@ -65,6 +65,8 @@ Choose a style in the dashboard header or **Settings → Menu Bar**. The choice 
 | **Two lines icons** | ![Two lines icons retaining disk labels and network arrows](Docs/tray-two-lines-icons.png) |
 
 **Two lines** uses text labels and explicit rate units. **Two lines compact** shortens the units and the spaces between columns. **Two lines icons** replaces resource labels with icons, while retaining disk labels and network arrows.
+
+**Two lines icons** and **Icons** place values before their icons, keeping a fixed gap as digits and rate units change. Disk names and network directions stay visible.
 
 **Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T mean bytes / KB / MB / GB / TB per second.
 

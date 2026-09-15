@@ -71,6 +71,73 @@ final class ApplicationStateTests: XCTestCase {
         XCTAssertEqual(reloaded.appSearchText, "")
     }
 
+    @MainActor
+    func testDisconnectedDisksHideAcrossStylesAndReturnWithoutLosingSelection() throws {
+        let suite = "MacResourceBar.disk-presence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        preferences.trayMetricRawValues = ["cpu", "externalDisk", "network"]
+        preferences.trayMetricOrderRawValues = ["cpu", "externalDisk", "network"]
+        preferences.externalDiskSelectionModeRawValue = "selected"
+        preferences.selectedExternalDiskIDs = ["volume-a", "volume-b"]
+        func disk(_ id: String, bsd: String, available: Bool = true) -> ExternalDiskActivity {
+            .init(bsdName: bsd, persistentID: id, displayName: id == "volume-a" ? "Backup" : "Media",
+                  readBytesPerSecond: 0, writeBytesPerSecond: 0, activityIsAvailable: available,
+                  isMemoryCard: false, capacityBytes: nil, availableBytes: nil)
+        }
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
+            model.setMenuBarLabelStyle(style)
+            // Text styles combine unavailable network directions into one slot.
+            let baseCount = style.graphicStyle == nil ? 2 : 3
+            model.applyExternalDiskSample([disk("volume-a", bsd: "disk4"), disk("volume-b", bsd: "disk5")])
+            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 2)
+            model.applyExternalDiskSample([disk("volume-b", bsd: "disk5")])
+            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 1)
+            XCTAssertFalse(model.menuBarAccessibilityComponents.contains { $0.contains("Backup") })
+            model.applyExternalDiskSample([])
+            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount)
+            XCTAssertEqual(model.orderedVisibleTrayMetrics, [.cpu, .network])
+            XCTAssertFalse(model.menuBarTitle.contains("EXT"))
+            XCTAssertEqual(preferences.selectedExternalDiskIDs, ["volume-a", "volume-b"])
+            // The same physical selection returns even with a new BSD identifier.
+            model.applyExternalDiskSample([disk("volume-a", bsd: "disk9", available: false)])
+            XCTAssertEqual(model.orderedVisibleTrayMetrics, [.cpu, .externalDisk, .network])
+            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 1)
+            XCTAssertTrue(model.menuBarAccessibilityComponents.contains { $0 == "Backup unavailable" })
+            model.applyExternalDiskSample([disk("volume-a", bsd: "disk9")])
+            XCTAssertFalse(model.menuBarAccessibilityComponents.contains { $0 == "Backup unavailable" })
+        }
+        let reloaded = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        reloaded.applyExternalDiskSample([disk("volume-b", bsd: "disk8")])
+        XCTAssertEqual(reloaded.externalDiskActivities.map(\.persistentID), ["volume-b"])
+        XCTAssertEqual(reloaded.selectedExternalDiskIDs, ["volume-a", "volume-b"])
+    }
+
+    @MainActor
+    func testOnlyExternalDisksKeepAccessibleFallbackUntilConnected() throws {
+        let suite = "MacResourceBar.disk-fallback.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        preferences.trayMetricRawValues = ["externalDisk"]
+        preferences.externalDiskSelectionModeRawValue = "all"
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
+            XCTAssertEqual(model.menuBarDisplaySlots(for: style).map(\.id), ["status-item-fallback"])
+        }
+        XCTAssertEqual(model.menuBarAccessibilityComponents, ["MacResourceBar, no selected external disks connected"])
+        XCTAssertTrue(model.trayMetricEnabled(.externalDisk))
+        model.applyExternalDiskSample([.init(bsdName: "disk4", persistentID: "volume-a", displayName: "Backup",
+            readBytesPerSecond: 0, writeBytesPerSecond: 0, activityIsAvailable: false,
+            isMemoryCard: false, capacityBytes: nil, availableBytes: nil)])
+        XCTAssertEqual(model.orderedVisibleTrayMetrics, [.externalDisk])
+        model.applyExternalDiskSample([])
+        XCTAssertTrue(model.orderedVisibleTrayMetrics.isEmpty)
+        XCTAssertTrue(model.trayMetricEnabled(.externalDisk))
+    }
+
     func testSlowDiskInventoryDoesNotBlockSystemSampling() {
         let sampled = expectation(description: "CPU and memory remain live while inventory waits")
         sampled.assertForOverFulfill = false

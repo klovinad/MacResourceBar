@@ -107,8 +107,8 @@ final class MenuBarViewModel: ObservableObject {
             switch self {
             case .twoLines: "Two rows in each column. Network download and upload stay together."
             case .twoLinesCompact: "Two rows with short units and closer columns. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
-            case .twoLinesIcons: "Two rows with resource icons and short units. Disk names and network arrows stay visible. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
-            case .icons: "One row with resource icons and larger values."
+            case .twoLinesIcons: "Two rows with icons after the values and short units. Disk names and network arrows stay visible. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
+            case .icons: "One row with larger values followed by resource icons."
             case .full: "Readable labels with compact rates."
             case .compact: "Short labels with clear separators."
             case .mini: "Smallest format that keeps values and directions clear."
@@ -366,10 +366,7 @@ final class MenuBarViewModel: ObservableObject {
         systemMetricsMonitor.onExternalDiskSample = { [weak self] activities in
             Task { @MainActor in
                 guard let self else { return }
-                self.availableExternalDiskActivities = activities
-                self.migrateExternalDiskSelectionIfNeeded(using: activities)
-                self.refreshExternalDiskSelection()
-                self.refreshMenuBarTitle()
+                self.applyExternalDiskSample(activities)
             }
         }
 
@@ -568,7 +565,10 @@ final class MenuBarViewModel: ObservableObject {
         let selectedSet = Set(selectedTrayMetrics)
         let orderedSelected = trayMetricOrder.filter { selectedSet.contains($0) }
         let base = orderedSelected.isEmpty ? [TrayMetric.network] : orderedSelected
-        return base
+        // Keep the saved selection, but reserve menu-bar space only for disks
+        // present in the current sample. A connected disk can still show N/A
+        // while its counters warm up.
+        return base.filter { $0 != .externalDisk || !externalDiskActivities.isEmpty }
     }
 
     var menuBarDisplayComponents: [String] {
@@ -674,7 +674,7 @@ final class MenuBarViewModel: ObservableObject {
             accessibilityTrayComponents(for: $0)
         }
         return components.isEmpty
-            ? ["MacResourceBar, no external disks selected"]
+            ? ["MacResourceBar, no selected external disks connected"]
             : components
     }
 
@@ -1613,6 +1613,13 @@ final class MenuBarViewModel: ObservableObject {
         if selected.contains(.cpuTemp) { options.insert(.temperature) }
         if selected.contains(.externalDisk) { options.insert(.externalDisks) }
         systemMetricsMonitor.setCollectionOptions(options)
+    }
+
+    func applyExternalDiskSample(_ activities: [ExternalDiskActivity]) {
+        availableExternalDiskActivities = activities
+        migrateExternalDiskSelectionIfNeeded(using: activities)
+        refreshExternalDiskSelection()
+        refreshMenuBarTitle()
     }
 
     private func refreshExternalDiskSelection() {

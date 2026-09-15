@@ -79,3 +79,19 @@ The saved style picker now offers Two lines, Two lines compact and Two lines ico
 - Settings keyboard checks passed: Tab visibly focused the style picker, Space opened it, and Home/Enter selected Two lines. Measured glyph-interior contrast was **6.81:1** on the current menu bar and **14.67:1** in the light Settings preview.
 
 Build command: `RELEASE_DIR=Release/qa/2026-09-08-density/package ./script/package_dmg.sh`. Local screenshots, receipts, test/build logs and the previous installed app are under ignored `Release/qa/2026-09-08-density/`. The existing public signing/notarization and untested hardware gates still apply; this change did not alter sampling or re-measure its overhead.
+
+
+## Disk presence and trailing icons — 1.2 (8), 2026-09-15
+
+Disconnected external disks no longer reserve a menu-bar column or show an `EXT N/A` placeholder. Saved selections survive absence and reconnection, including a changed BSD device name. Connected disks retain `N/A` while counters warm up. If external disks are the only selected metric and none are connected, `MRB` keeps the menu accessible.
+
+Two lines icons and Icons put each value before its identifier, retaining disk names and network directions. The two-line icon layout keeps a 3-point value-to-identifier gap across rate units and digit counts. Other styles retain their existing leading labels.
+
+- `swift test`: **33 tests passed**. Coverage includes two disks disappearing one at a time, all seven styles, selection reload, reconnect with a new BSD name, unavailable versus zero, external-only fallback, fixed column positions, bounded overflow and measured trailing gaps.
+- `./script/build_and_run.sh --verify` and the universal Release build passed. The local app passed strict signature verification and contains `arm64` and `x86_64`.
+- The installed `/Applications/MacResourceBar.app` and running process match the local Release receipt. The previous installation and preferences were backed up.
+- Native Settings previews were inspected for both icon styles with live metrics and both connected disks. Keyboard menu selection restored Two lines icons; the popover continued reporting current samples. Saved metric order, disk selection, style and refresh preferences were preserved.
+- The UI tool captured Settings and the popover, but no independent crop of the actual status item. Physical unplug/replug, Intel/macOS 13 and login-at-startup remain untested; disk presence transitions were verified with regression inputs.
+- Developer ID signing was canceled at the macOS key-access prompt (`CSSMERR_CSP_USER_CANCELED`). The installed update is a local ad-hoc build. Public release still requires signing and Apple team/notarization approval; no new notarization submission or GitHub binary release was made. Build 8 supersedes the previous build 7 candidate.
+
+Local evidence and release continuation inputs are in the ignored `Release/qa/2026-09-15-tray/` directory.

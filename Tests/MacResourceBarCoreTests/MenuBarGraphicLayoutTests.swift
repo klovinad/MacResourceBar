@@ -142,7 +142,15 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 XCTAssertEqual(updated.columns.map(\.width), initial.columns.map(\.width))
                 for column in updated.columns {
                     let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? 3 : 0)
-                    for entry in column.entries { XCTAssertLessThanOrEqual(width(entry.value), valueSpace) }
+                    for entry in column.entries {
+                        XCTAssertLessThanOrEqual(width(entry.value), valueSpace)
+                        if style == .twoLinesIcons {
+                            let frames = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: style)
+                            XCTAssertGreaterThanOrEqual(frames.valueX, column.x)
+                            XCTAssertEqual(frames.labelX - (frames.valueX + ceil(width(entry.value))), 3, accuracy: 0.01)
+                            XCTAssertLessThanOrEqual(frames.labelX + column.labelWidth, column.x + column.width)
+                        }
+                    }
                 }
             }
             let unavailable = MenuBarGraphicRenderer.layout(entries: entries(bytes: 0, missing: true), style: style)

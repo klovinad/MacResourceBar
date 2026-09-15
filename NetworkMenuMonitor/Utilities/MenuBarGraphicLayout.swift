@@ -86,34 +86,51 @@ enum MenuBarGraphicRenderer {
             if layout.style.isTwoLines {
                 for (index, entry) in column.entries.enumerated() {
                     let rowY: CGFloat = column.entries.count == 1 ? 5.5 : (index == 0 ? 11 : 0)
+                    let frames = twoLineFrames(for: entry, column: column, style: layout.style)
                     if let symbol = twoLineSymbol(for: entry, style: layout.style, color: color) {
-                        draw(symbol, in: NSRect(x: column.x, y: rowY + 0.5, width: column.labelWidth, height: 10))
+                        draw(symbol, in: NSRect(x: frames.labelX, y: rowY + 0.5, width: column.labelWidth, height: 10))
                     } else {
-                        draw(entry.label, font: font, x: column.x, rowY: rowY, rowHeight: 11, context: context, color: color)
+                        draw(entry.label, font: font, x: frames.labelX, rowY: rowY, rowHeight: 11, context: context, color: color)
                     }
-                    let valueX = column.x + column.width - textWidth(entry.value, font: font)
-                    draw(entry.value, font: font, x: valueX, rowY: rowY, rowHeight: 11, context: context, color: color)
+                    draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context, color: color)
                 }
             } else {
                 var x = column.x
                 for entry in column.entries {
+                    let reservedValueWidth = valueWidth(for: entry, font: font)
+                    draw(entry.value, font: font, x: x + reservedValueWidth - textWidth(entry.value, font: font),
+                         rowY: 0, rowHeight: 22, context: context, color: color)
+                    x += reservedValueWidth
+                    if entry.showsLabelWithIcon {
+                        draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context, color: color)
+                        x += 3 + textWidth(entry.label, font: font)
+                    }
                     if let name = entry.symbolName {
-                        let box = NSRect(x: x, y: 4.5, width: 13, height: 13)
+                        let box = NSRect(x: x + 3, y: 4.5, width: 13, height: 13)
                         if let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)
                             .applying(.init(paletteColors: [color]))) {
                             draw(symbol, in: box)
                         } else {
-                            draw(entry.label, font: font, x: x, rowY: 0, rowHeight: 22, context: context, color: color)
+                            draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context, color: color)
                         }
                         x += iconWidth(for: entry, font: font)
                     }
-                    let prefix = entry.showsLabelWithIcon ? entry.label + " " : ""
-                    draw(prefix + entry.value, font: font, x: x, rowY: 0, rowHeight: 22, context: context, color: color)
-                    x += valueWidth(for: entry, font: font, prefix: prefix) + 6
+                    x += 6
                 }
             }
         }
+    }
+
+    /// Align the value edge next to its identifier, independent of digit count
+    /// or rate units. Text-labelled styles retain their original leading labels.
+    static func twoLineFrames(for entry: MenuBarGraphicEntry, column: Column, style: Style)
+        -> (valueX: CGFloat, labelX: CGFloat) {
+        let trailing = style == .twoLinesIcons
+        let gap: CGFloat = column.labelWidth > 0 ? 3 : 0
+        let valueEnd = column.x + column.width - (trailing ? column.labelWidth + gap : 0)
+        let labelX = trailing ? valueEnd + gap : column.x
+        return (valueEnd - textWidth(entry.value, font: font(for: style)), labelX)
     }
 
     private static func measure(_ groups: [[MenuBarGraphicEntry]], style: Style, hiddenCount: Int) -> Layout {
@@ -132,7 +149,8 @@ enum MenuBarGraphicRenderer {
                 labelWidth = 0
                 width = entries.reduce(0) { result, entry in
                     result + iconWidth(for: entry, font: font)
-                        + valueWidth(for: entry, font: font, prefix: entry.showsLabelWithIcon ? entry.label + " " : "")
+                        + valueWidth(for: entry, font: font)
+                        + (entry.showsLabelWithIcon ? 3 + textWidth(entry.label, font: font) : 0)
                 } + CGFloat(max(0, entries.count - 1)) * 6
             }
             let column = Column(entries: entries, x: x, width: ceil(width), labelWidth: labelWidth)
