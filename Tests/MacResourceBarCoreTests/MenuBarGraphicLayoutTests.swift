@@ -4,36 +4,20 @@ import XCTest
 
 final class MenuBarGraphicLayoutTests: XCTestCase {
     @MainActor
-    private final class ClickTarget: NSObject {
-        var count = 0
-        @objc func clicked(_ sender: Any?) { count += 1 }
-    }
-
-    @MainActor
-    func testGraphicSurfaceForwardsOneInsideClickToTheNativeButton() throws {
-        // NSControl dispatches actions through NSApplication. XCTest does not
-        // create one consistently across macOS releases or test runners.
-        _ = NSApplication.shared
-        let target = ClickTarget()
-        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        button.target = target
-        button.action = #selector(ClickTarget.clicked(_:))
-        let drawing = MenuBarGraphicView(frame: button.bounds)
-        button.addSubview(drawing)
-        func event(_ type: NSEvent.EventType, x: CGFloat = 20) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 12),
-                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                eventNumber: 0, clickCount: 1, pressure: 1))
+    func testNativeStatusImageHasVisibleInkAtBothDisplayDensities() throws {
+        let layout = MenuBarGraphicRenderer.layout(entries: [gauge("cpu"), gauge("ram")], style: .twoLinesIcons)
+        let image = MenuBarGraphicRenderer.image(for: layout)
+        XCTAssertTrue(image.isTemplate)
+        XCTAssertEqual(image.size, layout.size)
+        let reps = image.representations.compactMap { $0 as? NSBitmapImageRep }
+        XCTAssertEqual(reps.map(\.pixelsHigh).sorted(), [22, 44])
+        for rep in reps {
+            let colors = (0..<rep.pixelsHigh).flatMap { y in
+                (0..<rep.pixelsWide).compactMap { rep.colorAt(x: $0, y: y)?.alphaComponent }
+            }
+            XCTAssertGreaterThan(colors.max() ?? 0, 0.8)
+            XCTAssertEqual(colors.min(), 0)
         }
-        drawing.mouseUp(with: try event(.leftMouseUp))
-        XCTAssertEqual(target.count, 0)
-        drawing.mouseDown(with: try event(.leftMouseDown))
-        drawing.mouseUp(with: try event(.leftMouseUp))
-        XCTAssertEqual(target.count, 1)
-        drawing.mouseDown(with: try event(.leftMouseDown))
-        drawing.mouseUp(with: try event(.leftMouseUp, x: 180))
-        XCTAssertEqual(target.count, 1)
-        XCTAssertTrue(drawing.acceptsFirstMouse(for: nil))
     }
 
     private func gauge(_ id: String, value: String = "48%") -> MenuBarGraphicEntry {

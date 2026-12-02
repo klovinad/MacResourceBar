@@ -30,7 +30,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var renderedStatusItemToolTip: String?
     private var renderedStatusItemAccessibilityValue: String?
     private var appliedStatusItemLength: CGFloat?
-    private var statusGraphicView: MenuBarGraphicView?
     private var cachedGraphicPresentation: (
         style: MenuBarViewModel.MenuBarLabelStyle,
         entries: [MenuBarGraphicEntry],
@@ -155,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             buttonCell.lineBreakMode = .byClipping
         }
         button.lineBreakMode = .byClipping
+        button.imageScaling = .scaleNone
         button.alignment = .left
         button.image = nil
         button.title = ""
@@ -319,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func bindViewModel() {
         menuBarTitleObserver = viewModel.$menuBarTitle
-            .receive(on: RunLoop.main)
+            .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItemTitle()
             }
@@ -551,7 +551,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let effectiveStyle: MenuBarViewModel.MenuBarLabelStyle
         let title: NSAttributedString
         let length: CGFloat
-        var graphicLayout: MenuBarGraphicRenderer.Layout? = nil
         var graphicImage: NSImage? = nil
         var hiddenCount = 0
     }
@@ -563,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let basePresentation = statusItemPresentation(preferredStyle: preferredStyle)
         let usesSelectedForeground = popover.isShown
         let presentation: StatusItemPresentation
-        if usesSelectedForeground, basePresentation.graphicLayout == nil {
+        if usesSelectedForeground, basePresentation.graphicImage == nil {
             let title = NSMutableAttributedString(attributedString: basePresentation.title)
             title.addAttribute(
                 .foregroundColor,
@@ -596,36 +595,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             lengthChanged = true
         }
 
-        if let layout = presentation.graphicLayout {
-            // A real cell image keeps AppKit's status-item tracking area alive
-            // when the title is empty. The overlay supplies readable contrast.
-            if button.image !== presentation.graphicImage {
-                button.image = presentation.graphicImage
-            }
-            button.imagePosition = .imageOnly
-            button.imageScaling = .scaleNone
-            if statusGraphicView?.superview !== button {
-                statusGraphicView?.removeFromSuperview()
-                let drawing = MenuBarGraphicView(frame: button.bounds)
-                button.addSubview(drawing)
-                statusGraphicView = drawing
-            }
-            statusGraphicView?.isHidden = false
-            statusGraphicView?.apply(layout)
-        } else {
-            button.image = nil
-            button.imagePosition = .noImage
-            statusGraphicView?.isHidden = true
+        // Use the native image-only button. A custom status-item subview
+        // makes AppKit repeatedly snapshot the entire view for its replicas.
+        if button.image !== presentation.graphicImage {
+            button.image = presentation.graphicImage
         }
+        let position: NSControl.ImagePosition = presentation.graphicImage == nil ? .noImage : .imageOnly
+        if button.imagePosition != position { button.imagePosition = position }
 
-        let accessibilityValue = viewModel.menuBarAccessibilityComponents.joined(separator: ", ")
+        let accessibilityComponents = viewModel.menuBarAccessibilityComponents
+        let accessibilityValue = accessibilityComponents.joined(separator: ", ")
         if renderedStatusItemAccessibilityValue != accessibilityValue {
             button.setAccessibilityValue(accessibilityValue)
             renderedStatusItemAccessibilityValue = accessibilityValue
         }
 
         var toolTipLines = [
-            viewModel.menuBarAccessibilityComponents.joined(separator: " · "),
+            accessibilityComponents.joined(separator: " · "),
             viewModel.highRefreshEnabled ? "Updates every second" : "Updates every 10 seconds"
         ]
         if presentation.hiddenCount > 0 {
@@ -658,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             let presentation = StatusItemPresentation(
                 effectiveStyle: preferredStyle, title: NSAttributedString(string: ""),
                 length: max(Constants.minimumStatusItemLength, layout.size.width + 4),
-                graphicLayout: layout, graphicImage: MenuBarGraphicRenderer.image(for: layout),
+                graphicImage: MenuBarGraphicRenderer.image(for: layout),
                 hiddenCount: layout.hiddenCount
             )
             cachedGraphicPresentation = (preferredStyle, entries, maximumWidth, presentation)

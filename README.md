@@ -6,7 +6,7 @@ Native menu bar resource monitor for macOS 13 or later, on Apple silicon and Int
 
 ![MacResourceBar dashboard with system metrics, per-application usage, filters and sorting](Docs/macresourcebar-dashboard.png)
 
-Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 9)**. The published installer is still **v1.1**; the new layouts are available when building the current source.
+Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 10)**. The published installer is still **v1.1**; the new layouts are available when building the current source.
 
 ## Install
 
@@ -15,7 +15,7 @@ Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 9)**. Th
 3. Drag `MacResourceBar.app` into `Applications`.
 4. Launch it from `Applications`.
 
-The source tree targets **1.2 (build 9)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
+The source tree targets **1.2 (build 10)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
 
 ## Features
 

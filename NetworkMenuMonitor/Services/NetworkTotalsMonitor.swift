@@ -27,6 +27,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     private var lastCounters: Counters?
     private var pollingInterval: TimeInterval = 1
     private var source: Source = .primary
+    private lazy var dynamicStore = SCDynamicStoreCreate(nil, "MacResourceBar.network" as CFString, nil, nil)
 
     func start() {
         queue.async { [weak self] in
@@ -128,8 +129,9 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     }
 
     private func readCounters() -> Counters? {
-        guard let interfaces = Self.readInterfaceCounters() else { return nil }
-        let primary = Self.primaryInterfaceName()
+        let primary = source == .primary ? primaryInterfaceName() : nil
+        let index = primary.map { if_nametoindex($0) } ?? 0
+        guard let interfaces = Self.readInterfaceCounters(index: index) else { return nil }
         let included = interfaces.filter { name, counters in
             (counters.flags & IFF_UP) != 0
                 && (counters.flags & IFF_RUNNING) != 0
@@ -142,8 +144,8 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
 
     // getifaddrs exposes 32-bit if_data byte counters on macOS. NET_RT_IFLIST2
     // supplies if_data64, so a fast transfer does not reset at every 4 GiB.
-    static func readInterfaceCounters() -> [String: InterfaceCounters]? {
-        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+    static func readInterfaceCounters(index: UInt32 = 0) -> [String: InterfaceCounters]? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, Int32(bitPattern: index)]
         for _ in 0..<3 {
             var size = 0
             guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else { return nil }
@@ -208,10 +210,10 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         return (download, upload)
     }
 
-    private static func primaryInterfaceName() -> String? {
+    private func primaryInterfaceName() -> String? {
         let key = "State:/Network/Global/IPv4" as CFString
         guard
-            let value = SCDynamicStoreCopyValue(nil, key) as? [String: Any],
+            let value = SCDynamicStoreCopyValue(dynamicStore, key) as? [String: Any],
             let name = value[kSCDynamicStorePropNetPrimaryInterface as String] as? String,
             !name.isEmpty
         else {

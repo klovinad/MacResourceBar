@@ -39,6 +39,10 @@ final class NetworkSamplingTests: XCTestCase {
 
     func testNativeInterfaceReaderReturnsValidCounters() throws {
         let counters = try XCTUnwrap(NetworkTotalsMonitor.readInterfaceCounters())
+        let loopback = try XCTUnwrap(counters["lo0"])
+        let indexed = try XCTUnwrap(NetworkTotalsMonitor.readInterfaceCounters(index: UInt32(loopback.index)))
+        XCTAssertEqual(Set(indexed.keys), ["lo0"])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(indexed["lo0"]).inBytes, loopback.inBytes)
         XCTAssertFalse(counters.isEmpty)
         XCTAssertTrue(counters.values.allSatisfy { $0.index > 0 })
     }

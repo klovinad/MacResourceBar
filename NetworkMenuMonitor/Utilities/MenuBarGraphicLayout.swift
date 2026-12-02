@@ -71,15 +71,38 @@ enum MenuBarGraphicRenderer {
     }
 
     static func image(for layout: Layout) -> NSImage {
-        let image = NSImage(size: layout.size, flipped: false) { _ in
-            draw(layout, color: .black)
-            return true
+        let image = NSImage(size: layout.size)
+        // Render the glyphs once at Retina density. The 1x representation
+        // uses the same layout and avoids a second pass over every symbol.
+        var retina: CGImage?
+        for scale in [2, 1] {
+            let width = Int(ceil(layout.size.width)) * scale
+            let height = Int(ceil(layout.size.height)) * scale
+            guard let context = CGContext(data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { continue }
+            if let retina {
+                context.interpolationQuality = .high
+                context.draw(retina, in: CGRect(origin: .zero, size: layout.size))
+            } else {
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                draw(layout, color: .black)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            if let bitmap = context.makeImage() {
+                if scale == 2 { retina = bitmap }
+                let rep = NSBitmapImageRep(cgImage: bitmap)
+                rep.size = layout.size
+                image.addRepresentation(rep)
+            }
         }
         image.isTemplate = true
         return image
     }
 
-    static func draw(_ layout: Layout, color: NSColor) {
+    private static func draw(_ layout: Layout, color: NSColor) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let font = font(for: layout.style)
         for column in layout.columns {
@@ -87,22 +110,22 @@ enum MenuBarGraphicRenderer {
                 for (index, entry) in column.entries.enumerated() {
                     let rowY: CGFloat = column.entries.count == 1 ? 5.5 : (index == 0 ? 11 : 0)
                     let frames = twoLineFrames(for: entry, column: column, style: layout.style)
-                    if let symbol = twoLineSymbol(for: entry, style: layout.style, color: color) {
+                    if let symbol = twoLineSymbol(for: entry, style: layout.style) {
                         draw(symbol, in: NSRect(x: frames.labelX, y: rowY + 0.5, width: column.labelWidth, height: 10))
                     } else {
-                        draw(entry.label, font: font, x: frames.labelX, rowY: rowY, rowHeight: 11, context: context, color: color)
+                        draw(entry.label, font: font, x: frames.labelX, rowY: rowY, rowHeight: 11, context: context)
                     }
-                    draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context, color: color)
+                    draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context)
                 }
             } else {
                 var x = column.x
                 for entry in column.entries {
                     let reservedValueWidth = valueWidth(for: entry, font: font)
                     draw(entry.value, font: font, x: x + reservedValueWidth - textWidth(entry.value, font: font),
-                         rowY: 0, rowHeight: 22, context: context, color: color)
+                         rowY: 0, rowHeight: 22, context: context)
                     x += reservedValueWidth
                     if entry.showsLabelWithIcon {
-                        draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context, color: color)
+                        draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context)
                         x += 3 + textWidth(entry.label, font: font)
                     }
                     if let name = entry.symbolName {
@@ -112,7 +135,7 @@ enum MenuBarGraphicRenderer {
                             .applying(.init(paletteColors: [color]))) {
                             draw(symbol, in: box)
                         } else {
-                            draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context, color: color)
+                            draw(entry.label, font: font, x: x + 3, rowY: 0, rowHeight: 22, context: context)
                         }
                         x += iconWidth(for: entry, font: font)
                     }
@@ -141,7 +164,7 @@ enum MenuBarGraphicRenderer {
             let width: CGFloat
             if style.isTwoLines {
                 labelWidth = entries.map {
-                    twoLineSymbol(for: $0, style: style, color: .black) == nil ? textWidth($0.label, font: font) : 11
+                    twoLineSymbol(for: $0, style: style) == nil ? textWidth($0.label, font: font) : 11
                 }.max() ?? 0
                 width = labelWidth + (labelWidth > 0 ? 3 : 0)
                     + (entries.map { valueWidth(for: $0, font: font, fixed: true) }.max() ?? 0)
@@ -161,17 +184,25 @@ enum MenuBarGraphicRenderer {
                       size: NSSize(width: max(22, x - style.columnGap + 2), height: 22), hiddenCount: hiddenCount)
     }
 
+    private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    private static let largeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
     private static func font(for style: Style) -> NSFont {
-        .monospacedDigitSystemFont(ofSize: style.isTwoLines ? 10 : 12, weight: .medium)
+        style.isTwoLines ? smallFont : largeFont
     }
 
-    private static func twoLineSymbol(for entry: MenuBarGraphicEntry, style: Style, color: NSColor) -> NSImage? {
+    private static func twoLineSymbol(for entry: MenuBarGraphicEntry, style: Style) -> NSImage? {
         guard style == .twoLinesIcons, !entry.showsLabelWithIcon, entry.pairID != "network",
               let name = entry.symbolName else { return nil }
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        if let symbol = twoLineSymbols[name] { return symbol }
+        let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .medium)
-                .applying(.init(paletteColors: [color])))
+                .applying(.init(paletteColors: [.black])))
+        twoLineSymbols[name] = symbol
+        return symbol
     }
+
+    private static var twoLineSymbols: [String: NSImage] = [:]
 
     private static func draw(_ symbol: NSImage, in box: NSRect) {
         let scale = min(box.width / symbol.size.width, box.height / symbol.size.height)
@@ -191,65 +222,38 @@ enum MenuBarGraphicRenderer {
         return samples.map { textWidth(prefix + $0, font: font) }.max() ?? 0
     }
 
+    private final class GlyphRun {
+        let line: CTLine
+        let width: CGFloat
+        init(_ text: String, font: NSFont) {
+            let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
+            line = CTLineCreateWithAttributedString(string)
+            width = ceil(string.size().width)
+        }
+    }
+
+    private static let glyphs: NSCache<NSString, GlyphRun> = {
+        let cache = NSCache<NSString, GlyphRun>()
+        cache.countLimit = 512
+        return cache
+    }()
+
+    private static func glyphRun(_ text: String, font: NSFont) -> GlyphRun {
+        let key = ((font === smallFont ? "s" : "l") + text) as NSString
+        if let run = glyphs.object(forKey: key) { return run }
+        let run = GlyphRun(text, font: font)
+        glyphs.setObject(run, forKey: key)
+        return run
+    }
+
     private static func textWidth(_ text: String, font: NSFont) -> CGFloat {
-        ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width)
+        return glyphRun(text, font: font).width
     }
 
     private static func draw(_ text: String, font: NSFont, x: CGFloat, rowY: CGFloat,
-                             rowHeight: CGFloat, context: CGContext, color: NSColor) {
-        let line = CTLineCreateWithAttributedString(NSAttributedString(
-            string: text, attributes: [.font: font, .foregroundColor: color]
-        ))
+                             rowHeight: CGFloat, context: CGContext) {
+        let line = glyphRun(text, font: font).line
         context.textPosition = CGPoint(x: x, y: rowY + (rowHeight - font.ascender - abs(font.descender)) / 2 + abs(font.descender))
         CTLineDraw(line, context)
-    }
-}
-
-/// Keeps native button actions and accessibility while drawing full-contrast
-/// content. Menu-bar hosting does not reliably pass clicks through a child view.
-@MainActor
-final class MenuBarGraphicView: NSView {
-    private var layout: MenuBarGraphicRenderer.Layout?
-    private var tracksPrimaryPress = false
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setAccessibilityElement(false)
-        autoresizingMask = [.width, .height]
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        tracksPrimaryPress = bounds.contains(convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let shouldActivate = tracksPrimaryPress && bounds.contains(convert(event.locationInWindow, from: nil))
-        tracksPrimaryPress = false
-        if shouldActivate { (superview as? NSButton)?.performClick(self) }
-    }
-
-    func apply(_ layout: MenuBarGraphicRenderer.Layout) {
-        guard self.layout != layout else { return }
-        self.layout = layout
-        needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let layout, let context = NSGraphicsContext.current?.cgContext else { return }
-        context.saveGState()
-        let imageRect = (superview as? NSButton)?.cell?.imageRect(forBounds: bounds)
-        context.translateBy(x: imageRect?.minX ?? floor((bounds.width - layout.size.width) / 2),
-                            y: imageRect?.minY ?? floor((bounds.height - layout.size.height) / 2))
-        MenuBarGraphicRenderer.draw(layout, color: .labelColor)
-        context.restoreGState()
     }
 }

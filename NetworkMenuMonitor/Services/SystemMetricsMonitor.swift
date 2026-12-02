@@ -70,6 +70,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     }
 
     private struct DiskCounters {
+        let registryID: UInt64
         let readBytes: UInt64
         let writeBytes: UInt64
         let timestamp: CFAbsoluteTime
@@ -91,6 +92,16 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     private var previousCPUInfoCount: mach_msg_type_number_t = 0
     private var diskNames: [String] = []
     private var internalDiskNames: [String] = []
+    private final class DiskDriver {
+        let service: io_service_t
+        let registryID: UInt64
+        init(service: io_service_t, registryID: UInt64) {
+            self.service = service
+            self.registryID = registryID
+        }
+        deinit { IOObjectRelease(service) }
+    }
+    private var drivers: [String: DiskDriver] = [:]
     private var previousDiskCounters: [String: DiskCounters] = [:]
     private var pollingInterval: TimeInterval = 1
     private var collectionOptions: CollectionOptions = .all
@@ -100,6 +111,12 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     private var inventoryRefreshInProgress = false
     private var volumeObservers: [NSObjectProtocol] = []
     private let diskListReader: @Sendable (String) -> [[String: Any]]?
+    // These three properties are owned by inventoryQueue.
+    private var inventoryMediaIDs: Set<UInt64>?
+    private var cachedExternalEntries: [[String: Any]] = []
+    private var cachedInternalEntries: [[String: Any]] = []
+    private lazy var temperatureClient = IOHIDEventSystemClientCreatePrivate(kCFAllocatorDefault)
+    private var temperatureSensorKinds: [UInt64: Bool] = [:]
     private var cachedCPUTemperature: Double?
     private var lastTemperaturePollTime: CFAbsoluteTime = 0
     private let temperaturePollingInterval: CFTimeInterval = 5
@@ -120,7 +137,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     init(diskListReader: @escaping @Sendable (String) -> [[String: Any]]? = { SystemMetricsMonitor.fetchPhysicalDiskListEntries(location: $0) }) {
         self.diskListReader = diskListReader
         let center = NSWorkspace.shared.notificationCenter
-        volumeObservers = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification].map { name in
+        volumeObservers = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification].map { name in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 self.queue.async { self.lastDiskResolutionTime = 0 }
@@ -251,7 +268,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
 
         let memory = collectionOptions.contains(.memory) ? readMemoryUsage() : nil
         let hadCPU = previousCPUInfo != nil
-        let hadDisk = !previousDiskCounters.isEmpty
+        let previousDrivers = previousDiskCounters.mapValues(\.registryID)
         let cpu = collectionOptions.contains(.cpu) ? readCPUUsage() : nil
         let disk = collectionOptions.contains(.disk) ? readDiskActivity() : nil
         let sample = SystemMetricsSample(
@@ -265,7 +282,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
             cpuTemperatureCelsius: collectionOptions.contains(.temperature) ? cachedCPUTemperature : nil,
             temperatureWasPolled: pollTemperature,
             cpuIsWarmingUp: !hadCPU && previousCPUInfo != nil,
-            diskIsWarmingUp: !hadDisk && !previousDiskCounters.isEmpty,
+            diskIsWarmingUp: disk == nil && previousDiskCounters.contains { previousDrivers[$0.key] != $0.value.registryID },
             externalActivities: externalActivities
         )
 
@@ -418,15 +435,13 @@ final class SystemMetricsMonitor: @unchecked Sendable {
             guard let counters = diskCounters(for: diskName, timestamp: now) else { continue }
             currentCounters[diskName] = counters
 
-            guard let previous = previousDiskCounters[diskName] else { continue }
+            guard let previous = previousDiskCounters[diskName], previous.registryID == counters.registryID else { continue }
             let elapsed = counters.timestamp - previous.timestamp
             guard elapsed > 0 else { continue }
 
-            let previousTotal = previous.readBytes + previous.writeBytes
-            let currentTotal = counters.readBytes + counters.writeBytes
-            guard currentTotal >= previousTotal else { continue }
-
-            totalBytesPerSecond += Double(currentTotal - previousTotal) / elapsed
+            guard counters.readBytes >= previous.readBytes, counters.writeBytes >= previous.writeBytes else { continue }
+            totalBytesPerSecond += (Double(counters.readBytes - previous.readBytes)
+                + Double(counters.writeBytes - previous.writeBytes)) / elapsed
             hasDelta = true
         }
 
@@ -503,7 +518,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
             let readRate: Double
             let writeRate: Double
             let activityIsAvailable: Bool
-            if let counters, let prev = previousExternalDiskCounters[bsdName] {
+            if let counters, let prev = previousExternalDiskCounters[bsdName], prev.registryID == counters.registryID {
                 let elapsed = counters.timestamp - prev.timestamp
                 if elapsed > 0,
                    counters.readBytes >= prev.readBytes,
@@ -532,7 +547,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
                 isMemoryCard: info.isMemoryCard,
                 capacityBytes: info.capacityBytes,
                 availableBytes: info.availableBytes,
-                activityIsWarmingUp: counters != nil && previousExternalDiskCounters[bsdName] == nil
+                activityIsWarmingUp: counters != nil && previousExternalDiskCounters[bsdName]?.registryID != counters?.registryID
             ))
         }
 
@@ -541,32 +556,31 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     }
 
     private func diskCounters(for diskName: String, timestamp: CFAbsoluteTime) -> DiskCounters? {
-        guard let media = serviceForBSDName(diskName) else { return nil }
-        defer { IOObjectRelease(media) }
-        guard let driver = parentBlockStorageDriver(of: media) else { return nil }
-        defer {
-            if driver != media {
-                IOObjectRelease(driver)
-            }
-        }
-
-        var properties: Unmanaged<CFMutableDictionary>?
-        let result = IORegistryEntryCreateCFProperties(driver, &properties, kCFAllocatorDefault, 0)
-        guard
-            result == KERN_SUCCESS,
-            let dictionary = properties?.takeRetainedValue() as? [String: Any],
-            let statistics = dictionary["Statistics"] as? [String: Any]
-        else {
+        guard let driver = drivers[diskName] ?? openDiskDriver(diskName) else { return nil }
+        drivers[diskName] = driver
+        guard let statistics = IORegistryEntryCreateCFProperty(driver.service, "Statistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
+              let read = statistics["Bytes (Read)"] as? NSNumber,
+              let written = statistics["Bytes (Write)"] as? NSNumber else {
+            drivers[diskName] = nil
             return nil
         }
+        return DiskCounters(registryID: driver.registryID, readBytes: read.uint64Value,
+                            writeBytes: written.uint64Value, timestamp: timestamp)
+    }
 
-        guard
-            let readBytes = (statistics["Bytes (Read)"] as? NSNumber)?.uint64Value,
-            let writeBytes = (statistics["Bytes (Write)"] as? NSNumber)?.uint64Value
-        else {
+    private func openDiskDriver(_ name: String) -> DiskDriver? {
+        guard let media = serviceForBSDName(name) else { return nil }
+        guard let driver = parentBlockStorageDriver(of: media) else {
+            IOObjectRelease(media)
             return nil
         }
-        return DiskCounters(readBytes: readBytes, writeBytes: writeBytes, timestamp: timestamp)
+        if driver != media { IOObjectRelease(media) }
+        var id: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(driver, &id) == KERN_SUCCESS else {
+            IOObjectRelease(driver)
+            return nil
+        }
+        return DiskDriver(service: driver, registryID: id)
     }
 
     private func serviceForBSDName(_ bsdName: String) -> io_service_t? {
@@ -602,18 +616,21 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     }
 
     private func readCPUTemperature() -> Double? {
-        let client = IOHIDEventSystemClientCreatePrivate(kCFAllocatorDefault)
-        let services = IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] ?? []
+        let services = IOHIDEventSystemClientCopyServices(temperatureClient) as? [IOHIDServiceClient] ?? []
         let temperatureEventType: Int64 = 15
         let temperatureField = Int32(temperatureEventType) << 16
 
         let dieValues = services.compactMap { service -> Double? in
-            let usagePage = (IOHIDServiceClientCopyProperty(service, "PrimaryUsagePage" as CFString) as? NSNumber)?.intValue
-            let usage = (IOHIDServiceClientCopyProperty(service, "PrimaryUsage" as CFString) as? NSNumber)?.intValue
-            let product = (IOHIDServiceClientCopyProperty(service, "Product" as CFString) as? String) ?? ""
-
-            guard usagePage == 0xff00, usage == 5 else { return nil }
-            guard product.hasPrefix("PMU tdie") else { return nil }
+            let id = (IOHIDServiceClientGetRegistryID(service) as? NSNumber)?.uint64Value
+            if let id, let matches = temperatureSensorKinds[id] {
+                guard matches else { return nil }
+            } else {
+                let conforms = IOHIDServiceClientConformsTo(service, 0xff00, 5) != 0
+                let product = conforms ? IOHIDServiceClientCopyProperty(service, "Product" as CFString) as? String : nil
+                let matches = product?.hasPrefix("PMU tdie") == true
+                if let id, !conforms || product != nil { temperatureSensorKinds[id] = matches }
+                guard matches else { return nil }
+            }
             guard let event = IOHIDServiceClientCopyEventPrivate(service, temperatureEventType, 0, 0) else {
                 return nil
             }
@@ -636,16 +653,18 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     }
 
     private func refreshDiskInventory(at now: CFAbsoluteTime) {
+        let force = lastDiskResolutionTime == 0
         inventoryRefreshInProgress = true
         lastDiskResolutionTime = now
         // diskutil and mounted-volume metadata may wait on a busy drive. Keep
         // those waits off the sampling queue so CPU/RAM/network stay current.
         inventoryQueue.async { [weak self] in
             guard let self else { return }
-            let inventory = self.resolveDiskInventory()
+            let inventory = self.resolveDiskInventory(force: force)
             self.queue.async {
                 self.inventoryRefreshInProgress = false
                 guard let inventory else { return }
+                self.drivers.removeAll()
                 self.diskNames = inventory.names
                 self.internalDiskNames = inventory.internalNames
                 self.cachedExternalDiskInfo = inventory.externalInfo
@@ -656,9 +675,22 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         }
     }
 
-    private func resolveDiskInventory() -> DiskInventory? {
-        guard let externalEntries = diskListReader("external"),
-              let internalEntries = diskListReader("internal") else { return nil }
+    private func resolveDiskInventory(force: Bool) -> DiskInventory? {
+        // Check registry identity even for unmounted media or BSD name reuse.
+        // Mount, unmount and rename notifications also invalidate volume metadata.
+        let ids = Self.mediaRegistryIDs()
+        if force || ids == nil || ids != inventoryMediaIDs {
+            guard let external = diskListReader("external"),
+                  let internalDisks = diskListReader("internal") else {
+                inventoryMediaIDs = nil
+                return nil
+            }
+            cachedExternalEntries = external
+            cachedInternalEntries = internalDisks
+            inventoryMediaIDs = ids
+        }
+        let externalEntries = cachedExternalEntries
+        let internalEntries = cachedInternalEntries
         let externalNames = Set(externalEntries.compactMap {
             ($0["DeviceIdentifier"] as? String).flatMap(wholeDiskIdentifier(from:))
         })
@@ -670,6 +702,22 @@ final class SystemMetricsMonitor: @unchecked Sendable {
             internalNames: internalNames.sorted(),
             externalInfo: detectExternalDisks(among: externalNames.sorted(), entries: externalEntries)
         )
+    }
+
+    private static func mediaRegistryIDs() -> Set<UInt64>? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMedia"), &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+        var ids: Set<UInt64> = []
+        while true {
+            let service = IOIteratorNext(iterator)
+            guard service != 0 else { break }
+            defer { IOObjectRelease(service) }
+            var id: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { return nil }
+            ids.insert(id)
+        }
+        return IOIteratorIsValid(iterator) != 0 ? ids : nil
     }
 
     static func fetchPhysicalDiskListEntries(location: String) -> [[String: Any]]? {

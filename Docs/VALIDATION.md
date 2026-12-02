@@ -107,3 +107,36 @@ Local evidence and release continuation inputs are in the ignored `Release/qa/20
 - Coordinate selection was exercised with two window-local mouse clicks on the production SwiftUI chart in an AppKit test host. The quarter and three-quarter positions selected the expected source timestamps, 675 and 225 seconds before the end. The installed popover was exercised through macOS Accessibility. The Apple silicon runtime and both executable architectures were verified. Intel execution was not exercised.
 
 Local build and installation receipts, raw disk counters and validation logs are under the ignored `Release/qa/recent-peak/` directory.
+
+## Closed-panel CPU, build 10 · 2026-12-03
+
+On Mac15,10 (14 logical CPUs, macOS 27.3), builds 9 and 10 ran on the same two physical disks with all six metrics, the two-line icon style and one-second refresh. The original installed Release executable was the one used for the earlier 12.042% observation at `eb442a1`. Each launch used an 18-second warm-up after readiness. The unmodified `script/measure_overhead.swift <pid> 120` then recorded CPU for the app and reaped children. The order was 9, 10, 9, 10, 9, 10. Settings and disk-set hashes matched before and after every run. Other applications remained active and the system load varied.
+
+| Combined CPU, % of one core | Run 1 | Run 2 | Run 3 | Median | Range |
+|---|---:|---:|---:|---:|---:|
+| Release 9 | 8.843 | 8.287 | 8.211 | 8.287 | 8.211–8.843 |
+| Release 10 | 2.267 | 1.735 | 1.902 | 1.902 | 1.735–2.267 |
+
+The ratio of medians was **4.36×**. The 100× target remains open. Stack samples in build 9 showed AppKit repeatedly snapshotting the status button and its custom drawing view. Build 10 supplies rasterized template images to the native button, reuses glyphs and symbols, and coalesces nearby changes from the system and network timers. The disk sampler reuses identified IOKit drivers and reads their live Statistics property. The network sampler narrows the routing query when the primary interface is known. Temperature events are still read from the live services on the existing schedule.
+
+Each separately instrumented Release copy ran for 65 seconds after warm-up. Values below are thread CPU milliseconds per elapsed second. Nested operations overlap.
+
+| Operation | Build 9 calls | Build 9 ms/s | Build 10 calls | Build 10 ms/s |
+|---|---:|---:|---:|---:|
+| Draw the menu columns | 2,096 | 49.573 | 66 | 0.860 |
+| Update the status item synchronously | 130 | 3.865 | 66 | 2.278 |
+| CPU / RAM / swap reads | 65 each | 0.061 / 0.026 / 0.010 | 66 each | 0.046 / 0.027 / 0.007 |
+| Internal / external disk reads | 65 each | 1.326 / 1.800 | 66 each | 0.097 / 0.177 |
+| System network counters | 65 | 3.554 | 66 | 0.452 |
+| Temperature reads | 12 | 1.614 | 12 | 0.264 |
+| Append one history point | 337 | 0.010 | 342 | 0.011 |
+
+With collectors stopped and the last two real images already rendered, setting the image on the configured status button once per second used 16.909 ms of process CPU/s. Its lowest measured one-second window used 9.880 ms/s. A plain AppKit status button used 13.423 ms/s on average and 8.547 ms/s in its cheapest window. The static configured item used 0.198 ms/s. Each control had three seconds to settle and approximately twenty seconds of measurement. These results identify a cost above the 1.204 ms/s budget with the tested native buttons. The lower bound across other macOS rendering methods remains open.
+
+The live history recorded 66 points for each one-second resource during the profile. The median interval was 1.000 s. The CPU, RAM and disk intervals ranged from 0.968 to 1.037 s and the network intervals from 0.987 to 1.014 s. The 12 temperature reads were 5.003–6.003 s apart. After profiling, a two-second injected failure affected only the internal disk. Its series went through unavailable, warming up and measured states, while CPU, RAM, network and external disk remained available. The external disk also returned measured zero. All 38 package tests passed, including the missed 16 MiB memory pulse lasting 0.109 s.
+
+With the installed build 10 panel closed, a temporary file received 160 MiB between 01:36:54.190 and 01:36:54.323 SGT. After more than five minutes the real Disk history inspector selected 01:36:54 and showed 169 MiB/s, 17.9% CPU, 67.8% RAM and 118 KiB/s network. Its adjacent disk values were 5.59 and 10.6 MiB/s. Attribution identified the closed-panel interval. An independent IOKit trace contained 340 physical counter reads at a median spacing of 58 ms. Three overlapping 0.988–0.992 s windows covering the write gave 166.5–167.1 MiB/s. A nominal 1.000 s window aligned using the surrounding samples gave 165.1 MiB/s. The displayed rate describes a complete system sampling interval. The writer log supplies the 133 ms burst duration. Its instantaneous maximum remains unknown.
+
+The installed popover responded to the chart’s Accessibility press action and selected the highest original reading. The native Sample time slider selected the timed write, and Previous and Next visited adjacent samples. In 10-second mode the neighboring displayed timestamps were 01:43:33 and 01:43:44 (whole seconds). The original one-second setting was restored. The window-targeted driver exposed no pointer-addressable popover window on this macOS version, so a mouse click at a specific screen coordinate was unverified.
+
+During a separate 11-second open/close cycle, a 10 ms child-process observer saw three short nettop invocations. After the confirmed close, subsequent five-second polling periods had no nettop invocation. Closed-panel history still contained the system readings.
