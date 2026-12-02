@@ -133,6 +133,7 @@ struct MenuBarPopoverView: View {
     @State private var isAppTableHovered = false
     @State private var focusedAppControlKey: String?
     @State private var compactMetricsExpanded = false
+    @State private var inspection: HistorySelection?
     @FocusState private var focusedTrayMetric: MenuBarViewModel.TrayMetric?
     @FocusState private var focusedExternalDiskID: String?
     @FocusState private var focusedSortOrder: MenuBarViewModel.AppSortOrder?
@@ -168,6 +169,7 @@ struct MenuBarPopoverView: View {
             }
         }
         .onDisappear {
+            inspection = nil
             resetTrayMetricDragState()
             hoveredTrayMetric = nil
             isAppTableHovered = false
@@ -227,9 +229,15 @@ struct MenuBarPopoverView: View {
 
     private var appContentColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
-            appTableControls
-            Divider()
-            content
+            if let inspection {
+                HistoryInspector(history: viewModel.history, selection: inspection,
+                                 color: historyColor(for: inspection.metric),
+                                 onSelect: { self.inspection = $0 }, dismiss: { self.inspection = nil })
+            } else {
+                appTableControls
+                Divider()
+                content
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -342,7 +350,6 @@ struct MenuBarPopoverView: View {
                             color: historyColor(for: metric),
                             label: metricTitle(for: metric),
                             value: metricValue(for: metric),
-                            samples: historySamples(for: metric),
                             trayMetric: metric
                         )
                     case .externalDisks:
@@ -365,7 +372,6 @@ struct MenuBarPopoverView: View {
                 color: .blue,
                 label: "External",
                 value: metricValue(for: .externalDisk),
-                samples: historySamples(for: .externalDisk),
                 trayMetric: .externalDisk
             )
 
@@ -394,7 +400,6 @@ struct MenuBarPopoverView: View {
         color: Color,
         label: String,
         value: String,
-        samples: [Double],
         trayMetric: MenuBarViewModel.TrayMetric,
         handlesReordering: Bool = true
     ) -> some View {
@@ -428,20 +433,6 @@ struct MenuBarPopoverView: View {
                             .minimumScaleFactor(0.72)
                     }
 
-                    Group {
-                        if samples.count > 1 {
-                            Sparkline(
-                                samples: samples,
-                                color: color,
-                                range: sparklineRange(for: trayMetric)
-                            )
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .frame(height: 10)
-                    .padding(.leading, 7)
-                    .accessibilityHidden(true)
                 }
                 .padding(.leading, 9)
                 .padding(.trailing, 4)
@@ -546,11 +537,17 @@ struct MenuBarPopoverView: View {
             .disabled(!canMoveTrayMetric(trayMetric, direction: 1))
         }
 
-        return trayMetricReorderable(
-            row,
-            metric: trayMetric,
-            enabled: handlesReordering
-        )
+        return VStack(spacing: 0) {
+            trayMetricReorderable(row, metric: trayMetric, enabled: handlesReordering)
+            HistoryChart(metric: trayMetric, points: viewModel.history.series[trayMetric] ?? [],
+                         end: Date(), color: color, selection: nil) { point in
+                inspection = HistorySelection(metric: trayMetric, point: point)
+                compactMetricsExpanded = false
+            }
+            .frame(height: 21)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 3)
+        }
     }
 
     @ViewBuilder
@@ -1277,23 +1274,6 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func historySamples(for metric: MenuBarViewModel.TrayMetric) -> [Double] {
-        switch metric {
-        case .network:
-            viewModel.historySamples.map(\.networkBytesPerSecond)
-        case .cpu:
-            viewModel.historySamples.map(\.cpuUsagePercent)
-        case .cpuTemp:
-            viewModel.historySamples.compactMap(\.cpuTemperatureCelsius)
-        case .memory:
-            viewModel.historySamples.map(\.memoryUsagePercent)
-        case .disk:
-            viewModel.historySamples.map(\.diskBytesPerSecond)
-        case .externalDisk:
-            viewModel.historySamples.map(\.externalDiskBytesPerSecond)
-        }
-    }
-
     private func historyColor(for metric: MenuBarViewModel.TrayMetric) -> Color {
         switch metric {
         case .network:
@@ -1308,17 +1288,6 @@ struct MenuBarPopoverView: View {
             .purple
         case .externalDisk:
             .blue
-        }
-    }
-
-    private func sparklineRange(for metric: MenuBarViewModel.TrayMetric) -> ClosedRange<Double>? {
-        switch metric {
-        case .cpu, .memory:
-            0 ... 100
-        case .cpuTemp:
-            30 ... 110
-        case .network, .disk, .externalDisk:
-            nil
         }
     }
 
@@ -1595,57 +1564,5 @@ private struct AppResourceRow: View {
 
     private static func rateText(_ bytesPerSecond: Double) -> String {
         bytesPerSecond < 0.5 ? "–" : ByteRateFormatter.string(for: bytesPerSecond)
-    }
-}
-
-private struct Sparkline: View {
-    let samples: [Double]
-    let color: Color
-    let range: ClosedRange<Double>?
-
-    var body: some View {
-        Canvas { context, size in
-            let values = samples.suffix(90)
-            guard values.count > 1 else {
-                drawBaseline(in: &context, size: size)
-                return
-            }
-
-            let lowerBound = range?.lowerBound ?? 0
-            // Dynamic rate charts keep the peak for the full retained history
-            // instead of rescaling every second as the visible window moves.
-            let upperBound = range?.upperBound ?? max(samples.max() ?? 0, 1)
-            let span = max(upperBound - lowerBound, 1)
-            let stepX = size.width / CGFloat(max(values.count - 1, 1))
-            var path = Path()
-
-            for (index, value) in values.enumerated() {
-                let x = CGFloat(index) * stepX
-                let ratio = CGFloat(min(max((value - lowerBound) / span, 0), 1))
-                let y = size.height - (ratio * size.height)
-
-                if index == 0 {
-                    path.move(to: CGPoint(x: x, y: y))
-                } else {
-                    path.addLine(to: CGPoint(x: x, y: y))
-                }
-            }
-
-            drawBaseline(in: &context, size: size)
-            var area = path
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
-            area.closeSubpath()
-            context.fill(area, with: .color(color.opacity(0.1)))
-            context.stroke(path, with: .color(color), lineWidth: 1.6)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func drawBaseline(in context: inout GraphicsContext, size: CGSize) {
-        var baseline = Path()
-        baseline.move(to: CGPoint(x: 0, y: size.height - 0.5))
-        baseline.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
-        context.stroke(baseline, with: .color(.secondary.opacity(0.22)), lineWidth: 1)
     }
 }

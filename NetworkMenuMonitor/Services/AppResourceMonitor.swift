@@ -3,7 +3,14 @@ import Foundation
 import Darwin
 
 final class AppResourceMonitor: @unchecked Sendable {
-    var onUpdate: (([AppResourceSnapshot]) -> Void)?
+    struct Update {
+        let snapshots: [AppResourceSnapshot]
+        let interval: DateInterval?
+        let networkOnly: Bool
+    }
+
+    var onUpdate: ((Update) -> Void)?
+    private var lastTick: Date?
     var onStatusChange: ((String?) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.AppResourceMonitor")
@@ -23,17 +30,18 @@ final class AppResourceMonitor: @unchecked Sendable {
     private var isRunning = false
     private var completedSampleCount = 0
     private var cachedRunningApplicationMetadata: [pid_t: ProcessMetadata] = [:]
-    private var runningApplicationObservers: [NSObjectProtocol] = []
+    private var inventoryChanged = true
+    private var inventoryObservation: NSKeyValueObservation?
 
     init() {
-        networkMonitor.onUpdate = { [weak self] samples in
+        networkMonitor.onUpdate = { [weak self] samples, interval in
             guard let monitor = self else { return }
             monitor.queue.async { [monitor] in
                 guard monitor.isRunning else { return }
                 let byPid = Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, $0) })
                 monitor.latestNetwork = byPid
                 monitor.latestNetworkSampleAt = ProcessInfo.processInfo.systemUptime
-                monitor.publishIfNeeded()
+                monitor.publishIfNeeded(networkInterval: interval)
             }
         }
 
@@ -50,39 +58,12 @@ final class AppResourceMonitor: @unchecked Sendable {
             }
         }
 
-        observeRunningApplicationChanges()
-    }
-
-    deinit {
-        let center = NSWorkspace.shared.notificationCenter
-        runningApplicationObservers.forEach(center.removeObserver)
-    }
-
-    private func observeRunningApplicationChanges() {
-        let center = NSWorkspace.shared.notificationCenter
-        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+        // The launch/terminate notifications omit some accessory applications.
+        // Observe the actual process list; resolve app metadata only on an
+        // active sampling tick, coalescing inventory churn between ticks.
+        inventoryObservation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
             guard let self else { return }
-            let metadata = Self.readRunningApplicationMetadataByPid()
-            self.queue.async { [self] in
-                self.cachedRunningApplicationMetadata = metadata
-            }
-        }
-
-        runningApplicationObservers = [
-            center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: refresh),
-            center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: refresh)
-        ]
-
-        if Thread.isMainThread {
-            cachedRunningApplicationMetadata = Self.readRunningApplicationMetadataByPid()
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let metadata = Self.readRunningApplicationMetadataByPid()
-                self.queue.async { [self] in
-                    self.cachedRunningApplicationMetadata = metadata
-                }
-            }
+            self.queue.async { self.inventoryChanged = true }
         }
     }
 
@@ -124,6 +105,7 @@ final class AppResourceMonitor: @unchecked Sendable {
 
         isRunning = true
         completedSampleCount = 0
+        inventoryChanged = true
         publishStatus(nil)
         networkMonitor.setPollingInterval(pollingInterval)
         networkMonitor.start()
@@ -144,6 +126,7 @@ final class AppResourceMonitor: @unchecked Sendable {
         latestMemory.removeAll(keepingCapacity: false)
         latestDisk.removeAll(keepingCapacity: false)
         latestProcessMetadataByPid.removeAll(keepingCapacity: false)
+        lastTick = nil
         cpuMonitor.reset()
         diskMonitor.reset()
         networkMonitor.stop()
@@ -163,6 +146,10 @@ final class AppResourceMonitor: @unchecked Sendable {
     }
 
     private func tick() {
+        if inventoryChanged {
+            cachedRunningApplicationMetadata = Self.readRunningApplicationMetadataByPid()
+            inventoryChanged = false
+        }
         let metadataByPid = Self.metadataIncludingDescendants(
             of: cachedRunningApplicationMetadata
         )
@@ -178,26 +165,26 @@ final class AppResourceMonitor: @unchecked Sendable {
         latestMemory = memoryMonitor.sample(activePids: activePids)
         latestDisk = diskMonitor.sample(activePids: activePids, maximumAge: maximumAge)
         completedSampleCount += 1
-        if completedSampleCount >= 2 {
-            publishUpdate(collectSnapshots(metadataByPid: metadataByPid))
+        let end = Date()
+        defer { lastTick = end }
+        if let start = lastTick, end >= start {
+            let interval = end.timeIntervalSince(start) <= maximumAge ? DateInterval(start: start, end: end) : nil
+            onUpdate?(Update(snapshots: collectSnapshots(metadataByPid: metadataByPid), interval: interval, networkOnly: false))
         }
-    }
-
-    private func publishUpdate(_ snapshots: [AppResourceSnapshot]) {
-        onUpdate?(snapshots)
     }
 
     private func publishStatus(_ message: String?) {
         onStatusChange?(message)
     }
 
-    private func publishIfNeeded() {
+    private func publishIfNeeded(networkInterval: DateInterval? = nil) {
         guard isRunning, completedSampleCount >= 2 else { return }
-        publishUpdate(collectSnapshots(
+        let snapshots = collectSnapshots(
             metadataByPid: latestProcessMetadataByPid.isEmpty
                 ? cachedRunningApplicationMetadata
                 : latestProcessMetadataByPid
-        ))
+        )
+        onUpdate?(Update(snapshots: snapshots, interval: networkInterval, networkOnly: true))
     }
 
     private func collectSnapshots(metadataByPid: [pid_t: ProcessMetadata]) -> [AppResourceSnapshot] {

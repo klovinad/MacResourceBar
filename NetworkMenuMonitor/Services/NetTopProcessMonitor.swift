@@ -13,7 +13,7 @@ struct NetworkProcessSample {
 }
 
 final class NetworkProcessMonitor: @unchecked Sendable {
-    var onUpdate: (([NetworkProcessSample]) -> Void)?
+    var onUpdate: (([NetworkProcessSample], DateInterval) -> Void)?
     var onStatusChange: ((String?) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.NetworkProcessMonitor")
@@ -295,7 +295,9 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         lastPublishedSnapshot = currentSnapshot
         let rates = Self.rateSamples(previous: previous, current: currentSnapshot)
         hasUsableRateSample = true
-        resolveMetadataAndPublish(rates, lifecycleGeneration: lifecycleGeneration)
+        let end = Date()
+        let interval = DateInterval(start: end.addingTimeInterval(-baselineAge), end: end)
+        resolveMetadataAndPublish(rates, interval: interval, lifecycleGeneration: lifecycleGeneration)
     }
 
     private func consumeErrorLocked(_ data: Data, generation: UInt64) {
@@ -421,7 +423,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         return samples.sorted { $0.pid < $1.pid }
     }
 
-    private func resolveMetadataAndPublish(_ rates: [RawRateSample], lifecycleGeneration: UInt64) {
+    private func resolveMetadataAndPublish(_ rates: [RawRateSample], interval: DateInterval, lifecycleGeneration: UInt64) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 
@@ -451,7 +453,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
                 }
 
                 let onUpdate = self.onUpdate
-                onUpdate?(samples)
+                onUpdate?(samples, interval)
             }
         }
     }

@@ -13,9 +13,14 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         let sourceDescription: String
     }
 
+    enum Status: String {
+        case unavailable = "Network totals are unavailable"
+        case warmingUp = "Waiting for network traffic sample"
+    }
+
     var onSample: ((Sample) -> Void)?
     var onReset: (() -> Void)?
-    var onStatusChange: ((String?) -> Void)?
+    var onStatusChange: ((Status?) -> Void)?
 
     private let queue = DispatchQueue(label: "MacResourceBar.NetworkTotals", qos: .utility)
     private var timer: DispatchSourceTimer?
@@ -35,8 +40,8 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         lastCounters = readCounters()
         onStatusChange?(
             lastCounters == nil
-                ? "Network totals are unavailable"
-                : "Waiting for network traffic sample"
+                ? .unavailable
+                : .warmingUp
         )
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -82,8 +87,8 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
             self.onReset?()
             self.onStatusChange?(
                 self.lastCounters == nil
-                    ? "Network totals are unavailable"
-                    : "Waiting for network traffic sample"
+                    ? .unavailable
+                    : .warmingUp
             )
         }
     }
@@ -92,12 +97,12 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         let now = Date()
         guard let current = readCounters() else {
             lastCounters = nil
-            onStatusChange?("Network totals are unavailable")
+            onStatusChange?(.unavailable)
             return
         }
         guard let previous = lastCounters else {
             lastCounters = current
-            onStatusChange?("Waiting for network traffic sample")
+            onStatusChange?(.warmingUp)
             return
         }
 
@@ -108,7 +113,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         ) else {
             lastCounters = current
             onReset?()
-            onStatusChange?("Waiting for network traffic sample")
+            onStatusChange?(.warmingUp)
             return
         }
 

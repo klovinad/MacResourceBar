@@ -113,7 +113,7 @@ struct AppSnapshotFilterState {
         return result
     }
 
-    private func groupedSnapshots() -> [AppResourceSnapshot] {
+    func groupedSnapshots() -> [AppResourceSnapshot] {
         var grouped: [String: AppResourceSnapshot] = [:]
 
         // `parentAppName` performs several locale-aware searches. Compute it

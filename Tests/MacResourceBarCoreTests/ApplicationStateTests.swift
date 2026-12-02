@@ -28,6 +28,24 @@ final class ApplicationStateTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoricalLeadersUseGroupedMeasurementsAcrossAllApps() {
+        let rows = [
+            snapshot(name: "Writer", pid: 41, bundle: "test.writer", cpu: 70, disk: 100),
+            snapshot(name: "Child", pid: 42, bundle: "test.writer", cpu: 90, disk: 400, owner: "Writer"),
+            snapshot(name: "Other", pid: 43, bundle: "test.other", cpu: 110, disk: 999, network: 300, available: [.cpu, .network])
+        ]
+        let groups = AppSnapshotFilterState(snapshots: rows, searchText: "Other", resourceFilter: .network,
+            threshold: 10_000, sortOrder: .name, customOrder: [], activeOnly: true, showHelperProcesses: false).groupedSnapshots()
+        let local = AppMeasurement.leaders(in: groups, networkOnly: false)
+        XCTAssertEqual(local[.cpu], HistoryLeader(name: "Writer", value: 160))
+        XCTAssertEqual(local[.disk], HistoryLeader(name: "Writer", value: 500))
+        XCTAssertNil(local[.network])
+        let network = AppMeasurement.leaders(in: groups, networkOnly: true)
+        XCTAssertEqual(network[.network], HistoryLeader(name: "Other", value: 300))
+        XCTAssertNil(network[.cpu])
+    }
+
+    @MainActor
     func testMinimumWorksWithAllAndActiveIgnoresIdleMemory() {
         let quiet = snapshot(name: "Quiet", pid: 42, bundle: "test.quiet", ram: 4_000_000_000)
         let active = snapshot(name: "Active", pid: 43, bundle: "test.active", cpu: 20, ram: 32_000_000)

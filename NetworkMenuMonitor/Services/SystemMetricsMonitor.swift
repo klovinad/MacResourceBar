@@ -15,6 +15,7 @@ struct ExternalDiskActivity: Identifiable {
     let isMemoryCard: Bool
     let capacityBytes: UInt64?
     let availableBytes: UInt64?
+    var activityIsWarmingUp = false
     var id: String { persistentID }
     var systemImageName: String { isMemoryCard ? "sdcard" : "externaldrive" }
 }
@@ -34,6 +35,10 @@ struct SystemMetricsSample: Sendable {
     let memoryPressure: MemoryPressure
     let diskActivityMBPerSecond: Double?
     let cpuTemperatureCelsius: Double?
+    let temperatureWasPolled: Bool
+    let cpuIsWarmingUp: Bool
+    let diskIsWarmingUp: Bool
+    let externalActivities: [ExternalDiskActivity]?
 }
 
 private typealias IOHIDEventRef = OpaquePointer
@@ -79,7 +84,6 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     }
 
     var onSample: ((SystemMetricsSample) -> Void)?
-    var onExternalDiskSample: (([ExternalDiskActivity]) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.SystemMetricsMonitor", qos: .utility)
     private var timer: DispatchSourceTimer?
@@ -239,29 +243,34 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         let externalActivities = collectionOptions.contains(.externalDisks)
             ? readExternalDiskActivities()
             : nil
-        if collectionOptions.contains(.temperature),
-           lastTemperaturePollTime == 0 || now - lastTemperaturePollTime >= temperaturePollingInterval {
+        let pollTemperature = collectionOptions.contains(.temperature) && (lastTemperaturePollTime == 0 || now - lastTemperaturePollTime >= temperaturePollingInterval)
+        if pollTemperature {
             cachedCPUTemperature = readCPUTemperature()
             lastTemperaturePollTime = now
         }
 
         let memory = collectionOptions.contains(.memory) ? readMemoryUsage() : nil
+        let hadCPU = previousCPUInfo != nil
+        let hadDisk = !previousDiskCounters.isEmpty
+        let cpu = collectionOptions.contains(.cpu) ? readCPUUsage() : nil
+        let disk = collectionOptions.contains(.disk) ? readDiskActivity() : nil
         let sample = SystemMetricsSample(
             timestamp: Date(),
-            cpuUsagePercent: collectionOptions.contains(.cpu) ? readCPUUsage() : nil,
+            cpuUsagePercent: cpu,
             memoryUsagePercent: memory?.usagePercent,
             compressedMemoryBytes: memory?.compressedBytes,
             swapUsedBytes: collectionOptions.contains(.memory) ? readSwapUsedBytes() : nil,
             memoryPressure: memoryPressureLevel,
-            diskActivityMBPerSecond: collectionOptions.contains(.disk) ? readDiskActivity() : nil,
-            cpuTemperatureCelsius: collectionOptions.contains(.temperature) ? cachedCPUTemperature : nil
+            diskActivityMBPerSecond: disk,
+            cpuTemperatureCelsius: collectionOptions.contains(.temperature) ? cachedCPUTemperature : nil,
+            temperatureWasPolled: pollTemperature,
+            cpuIsWarmingUp: !hadCPU && previousCPUInfo != nil,
+            diskIsWarmingUp: !hadDisk && !previousDiskCounters.isEmpty,
+            externalActivities: externalActivities
         )
 
         Task { @MainActor in
             onSample?(sample)
-            if let externalActivities {
-                onExternalDiskSample?(externalActivities)
-            }
         }
     }
 
@@ -488,13 +497,13 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         var activities: [ExternalDiskActivity] = []
 
         for (bsdName, info) in cachedExternalDiskInfo {
-            guard let counters = diskCounters(for: bsdName, timestamp: now) else { continue }
+            let counters = diskCounters(for: bsdName, timestamp: now)
             freshCounters[bsdName] = counters
 
             let readRate: Double
             let writeRate: Double
             let activityIsAvailable: Bool
-            if let prev = previousExternalDiskCounters[bsdName] {
+            if let counters, let prev = previousExternalDiskCounters[bsdName] {
                 let elapsed = counters.timestamp - prev.timestamp
                 if elapsed > 0,
                    counters.readBytes >= prev.readBytes,
@@ -522,7 +531,8 @@ final class SystemMetricsMonitor: @unchecked Sendable {
                 activityIsAvailable: activityIsAvailable,
                 isMemoryCard: info.isMemoryCard,
                 capacityBytes: info.capacityBytes,
-                availableBytes: info.availableBytes
+                availableBytes: info.availableBytes,
+                activityIsWarmingUp: counters != nil && previousExternalDiskCounters[bsdName] == nil
             ))
         }
 

@@ -6,7 +6,7 @@ Native menu bar resource monitor for macOS 13 or later, on Apple silicon and Int
 
 ![MacResourceBar dashboard with system metrics, per-application usage, filters and sorting](Docs/macresourcebar-dashboard.png)
 
-Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 8)**. The published installer is still **v1.1**; the new layouts are available when building the current source.
+Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 9)**. The published installer is still **v1.1**; the new layouts are available when building the current source.
 
 ## Install
 
@@ -15,7 +15,7 @@ Screenshots show **1.2 (build 7)**. Current source targets **1.2 (build 8)**. Th
 3. Drag `MacResourceBar.app` into `Applications`.
 4. Launch it from `Applications`.
 
-The source tree targets **1.2 (build 8)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
+The source tree targets **1.2 (build 9)**. The download link above points to the latest published version. Locally built DMGs are development artifacts; public DMGs require Developer ID signing and Apple notarization. See [the release process](RELEASE.md).
 
 ## Features
 
@@ -33,7 +33,7 @@ The source tree targets **1.2 (build 8)**. The download link above points to the
 - Right click opens the context menu with launch-at-login, high refresh, show/hide, settings, and quit.
 - High refresh samples system totals and per-app CPU, memory, and disk activity every second. Per-app network snapshots run every 5 seconds after a short warm-up.
 - Low refresh uses 10-second intervals. Per-app monitoring stops when the popover closes. Temperature reads are limited to once every 5 seconds; disk inventory refreshes independently every 30 seconds and after mount changes.
-- Popover sparklines show recent network, CPU, RAM, and disk activity for the current app session.
+- Click a resource graph to inspect the last 15 minutes by wall-clock time. Select a peak to see the original sample, other resource readings and the top measured application for that interval. CPU, memory, disk and network history continue with the panel closed. Application measurements run only while the panel is open. Temperature and external disks follow the selected tray metrics while closed.
 - The popover reuses its content between openings, suspends hidden updates, and creates application rows as they enter the viewport.
 - Settings exposes launch, refresh, network source, tray metrics, external disks, table filters, sorting, memory pressure, compressed memory, and swap usage.
 - Popover app table shows:

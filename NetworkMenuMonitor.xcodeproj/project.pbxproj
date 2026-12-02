@@ -15,6 +15,7 @@
 		A00100010000000000000006 /* ByteRateFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100010000000000000016 /* ByteRateFormatter.swift */; };
 		A00100010000000000000007 /* MenuBarViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100010000000000000017 /* MenuBarViewModel.swift */; };
 		A00100010000000000000008 /* MenuBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100010000000000000018 /* MenuBarPopoverView.swift */; };
+		E11000000000000000000001 /* HistoryInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11000000000000000000002 /* HistoryInspector.swift */; };
 		A00100010000000000000009 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0010001000000000000001A /* AppDelegate.swift */; };
 		A0010001000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0010001000000000000001B /* Assets.xcassets */; };
 		C00100010000000000000001 /* CPUProcessMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00100010000000000000001 /* CPUProcessMonitor.swift */; };
@@ -41,6 +42,7 @@
 		A00100010000000000000016 /* ByteRateFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ByteRateFormatter.swift; sourceTree = "<group>"; };
 		A00100010000000000000017 /* MenuBarViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarViewModel.swift; sourceTree = "<group>"; };
 		A00100010000000000000018 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPopoverView.swift; sourceTree = "<group>"; };
+		E11000000000000000000002 /* HistoryInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryInspector.swift; sourceTree = "<group>"; };
 		A00100010000000000000019 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A0010001000000000000001A /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A0010001000000000000001B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 			isa = PBXGroup;
 			children = (
 				A00100010000000000000018 /* MenuBarPopoverView.swift */,
+				E11000000000000000000002 /* HistoryInspector.swift */,
 				D00100010000000000000007 /* SettingsView.swift */,
 			);
 			path = Views;
@@ -230,6 +233,7 @@
 			A00100010000000000000003 /* LaunchAtLoginService.swift in Sources */,
 			A00100010000000000000007 /* MenuBarViewModel.swift in Sources */,
 			A00100010000000000000008 /* MenuBarPopoverView.swift in Sources */,
+			E11000000000000000000001 /* HistoryInspector.swift in Sources */,
 			A00100010000000000000004 /* NetTopProcessMonitor.swift in Sources */,
 				C00100010000000000000001 /* CPUProcessMonitor.swift in Sources */,
 				C00100010000000000000002 /* MemoryProcessMonitor.swift in Sources */,
@@ -258,7 +262,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -286,7 +290,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
