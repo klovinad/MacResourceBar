@@ -12,7 +12,6 @@ DEVELOPER_ID_APPLICATION="${DEVELOPER_ID_APPLICATION:-}"
 APP_BUNDLE="$BUILD_DIR/Build/Products/$CONFIGURATION/$APP_NAME.app"
 DMG_BACKGROUND="Resources/DMG/background.png"
 PYTHON_TOOLS_DIR="$BUILD_DIR/python-tools"
-CHECKSUM_PATH=""
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -24,29 +23,6 @@ case "$RELEASE_MODE" in
     exit 2
     ;;
 esac
-
-BUILD_SETTINGS="$({
-  xcodebuild \
-    -project "$PROJECT_NAME" \
-    -scheme "$SCHEME" \
-    -configuration "$CONFIGURATION" \
-    -showBuildSettings
-})"
-VERSION="$(printf '%s\n' "$BUILD_SETTINGS" | awk '/^[[:space:]]*MARKETING_VERSION = / { value = $3 } END { print value }')"
-BUILD_NUMBER="$(printf '%s\n' "$BUILD_SETTINGS" | awk '/^[[:space:]]*CURRENT_PROJECT_VERSION = / { value = $3 } END { print value }')"
-
-if [[ -z "$VERSION" || -z "$BUILD_NUMBER" ]]; then
-  echo "Could not read version metadata from Xcode build settings" >&2
-  exit 1
-fi
-
-if [[ "$RELEASE_MODE" == "local" ]]; then
-  DMG_NAME="$APP_NAME-$VERSION-local.dmg"
-else
-  DMG_NAME="$APP_NAME-$VERSION.dmg"
-fi
-DMG_PATH="$RELEASE_DIR/$DMG_NAME"
-CHECKSUM_PATH="$DMG_PATH.sha256"
 
 NOTARY_ARGS=()
 if [[ -n "${NOTARYTOOL_PROFILE:-}" ]]; then
@@ -75,13 +51,12 @@ if [[ "$RELEASE_MODE" == "public" && ${#NOTARY_ARGS[@]} -eq 0 ]]; then
   exit 2
 fi
 
-# All scratch content belongs to this invocation. Failed builds/signing leave
-# the previous release intact.
 if [[ "$RELEASE_MODE" == "public" ]]; then
   if [[ "$DEVELOPER_ID_APPLICATION" != "Developer ID Application:"* ]]; then
     echo "Public packaging requires a Developer ID Application identity" >&2
     exit 2
   fi
+  swift test
 fi
 
 mkdir -p "$RELEASE_DIR" "$BUILD_DIR"
@@ -89,7 +64,6 @@ WORK_DIR="$(mktemp -d "$BUILD_DIR/package.XXXXXX")"
 STAGING_DIR="$WORK_DIR/staging"
 DMG_TEMP="$WORK_DIR/temporary.dmg"
 NOTARY_ZIP="$WORK_DIR/notary.zip"
-DMG_CANDIDATE="$WORK_DIR/$DMG_NAME"
 MOUNT_POINT=""
 cleanup() {
   if [[ -n "$MOUNT_POINT" ]]; then
@@ -124,7 +98,7 @@ then
     biplist==1.0.3
 fi
 
-echo "Building universal $APP_NAME $VERSION ($CONFIGURATION)"
+echo "Building universal $APP_NAME ($CONFIGURATION)"
 xcodebuild \
   -project "$PROJECT_NAME" \
   -scheme "$SCHEME" \
@@ -136,19 +110,17 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build
 
-EXECUTABLE_PATH="$APP_BUNDLE/Contents/MacOS/$APP_NAME"
-ARCHITECTURES="$(lipo -archs "$EXECUTABLE_PATH")"
-if [[ "$ARCHITECTURES" != *arm64* || "$ARCHITECTURES" != *x86_64* ]]; then
-  echo "Universal build verification failed: found '$ARCHITECTURES'" >&2
-  exit 1
+bash script/verify_bundle.sh "$APP_BUNDLE"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
+if [[ "$RELEASE_MODE" == "local" ]]; then
+  DMG_NAME="$APP_NAME-$VERSION-local.dmg"
+else
+  DMG_NAME="$APP_NAME-$VERSION.dmg"
 fi
+DMG_PATH="$RELEASE_DIR/$DMG_NAME"
+CHECKSUM_PATH="$DMG_PATH.sha256"
 
-ACTUAL_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
-ACTUAL_BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_BUNDLE/Contents/Info.plist")"
-if [[ "$ACTUAL_VERSION" != "$VERSION" || "$ACTUAL_BUILD_NUMBER" != "$BUILD_NUMBER" ]]; then
-  echo "Bundle version mismatch: expected $VERSION ($BUILD_NUMBER), found $ACTUAL_VERSION ($ACTUAL_BUILD_NUMBER)" >&2
-  exit 1
-fi
+DMG_CANDIDATE="$WORK_DIR/$DMG_NAME"
 
 if [[ -n "$DEVELOPER_ID_APPLICATION" ]]; then
   echo "Signing app with Developer ID"
@@ -232,8 +204,6 @@ if [[ -n "$DEVELOPER_ID_APPLICATION" && ${#NOTARY_ARGS[@]} -gt 0 ]]; then
   xcrun notarytool submit "$DMG_CANDIDATE" "${NOTARY_ARGS[@]}" --wait
   xcrun stapler staple "$DMG_CANDIDATE"
   xcrun stapler validate "$DMG_CANDIDATE"
-elif [[ -n "$DEVELOPER_ID_APPLICATION" ]]; then
-  echo "Warning: package is Developer ID signed but not notarized; configure credentials from RELEASE.md" >&2
 fi
 
 hdiutil verify "$DMG_CANDIDATE"
@@ -252,8 +222,9 @@ mv "$DMG_CANDIDATE" "$DMG_PATH"
 (
   cd "$(dirname "$DMG_PATH")"
   shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$CHECKSUM_PATH")"
+  shasum -a 256 -c "$(basename "$CHECKSUM_PATH")"
 )
 
 echo "Created $DMG_PATH"
 echo "Checksum: $CHECKSUM_PATH"
-echo "Architectures: $ARCHITECTURES"
+lipo -archs "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

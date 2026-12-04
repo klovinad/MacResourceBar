@@ -22,7 +22,8 @@ jobs:
 
       - name: Validate packaging script
         run: |
-          bash -n script/package_dmg.sh script/build_and_run.sh
+          for file in script/*.sh; do bash -n "$file"; done
+          bash script/test_package_gate.sh
           swiftc -typecheck script/launch_app.swift
           swiftc -typecheck script/measure_overhead.swift
 
@@ -43,11 +44,4 @@ jobs:
             build
 
       - name: Verify bundle metadata and architectures
-        run: |
-          app='build-ci/Build/Products/Release/MacResourceBar.app'
-          executable="$app/Contents/MacOS/MacResourceBar"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = '1.2'
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = '10'
-          archs="$(lipo -archs "$executable")"
-          [[ "$archs" == *arm64* ]]
-          [[ "$archs" == *x86_64* ]]
+        run: bash script/verify_bundle.sh build-ci/Build/Products/Release/MacResourceBar.app

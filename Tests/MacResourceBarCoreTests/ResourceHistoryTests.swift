@@ -50,6 +50,21 @@ final class ResourceHistoryTests: XCTestCase {
         XCTAssertEqual(history.reading(for: .network, at: time(400)), .unavailable)
     }
 
+    func testHistoryUsesTheRecordedCadenceAndNeverFillsMissingSamplesWithZero() {
+        var history = ResourceHistory()
+        history.record(.disk, .measured(0), at: time(0), cadence: 10)
+        history.record(.disk, .warmingUp, at: time(20), cadence: 1)
+        history.record(.disk, .unavailable, at: time(25), cadence: 1)
+        history.record(.disk, .measured(40), at: time(26), cadence: 1)
+
+        XCTAssertEqual(history.reading(for: .disk, at: time(15)), .measured(0))
+        XCTAssertEqual(history.reading(for: .disk, at: time(16)), .unavailable)
+        XCTAssertEqual(history.reading(for: .disk, at: time(21)), .warmingUp)
+        XCTAssertEqual(history.reading(for: .disk, at: time(22)), .unavailable)
+        XCTAssertEqual(history.reading(for: .disk, at: time(25)), .unavailable)
+        XCTAssertEqual(history.reading(for: .disk, at: time(26)), .measured(40))
+    }
+
     func testAttributionRequiresMatchingSessionAndSourceInterval() {
         var history = ResourceHistory()
         history.setAppsOpen(true, at: time(100))

@@ -37,6 +37,23 @@ final class NetworkSamplingTests: XCTestCase {
         XCTAssertNil(NetworkTotalsMonitor.rates(previous: new, current: disconnected, maximumAge: 15))
     }
 
+    func testGrowthOnOneInterfaceCannotMaskResetOnAnother() throws {
+        typealias Counters = NetworkTotalsMonitor.Counters
+        func snapshot(_ time: Double, wired: UInt64, wireless: UInt64) -> Counters {
+            Counters(uptime: time, interfaces: [
+                "en0": .init(index: 1, flags: 0, inBytes: wired, outBytes: 10),
+                "en1": .init(index: 2, flags: 0, inBytes: wireless, outBytes: 20)
+            ])
+        }
+        let before = snapshot(10, wired: 500, wireless: 100)
+        let reset = snapshot(12, wired: 0, wireless: 900)
+        XCTAssertNil(NetworkTotalsMonitor.rates(previous: before, current: reset, maximumAge: 5))
+        let next = snapshot(14, wired: 100, wireless: 1200)
+        let rates = try XCTUnwrap(NetworkTotalsMonitor.rates(previous: reset, current: next, maximumAge: 5))
+        XCTAssertEqual(rates.download, 200)
+        XCTAssertEqual(rates.upload, 0)
+    }
+
     func testNativeInterfaceReaderReturnsValidCounters() throws {
         let counters = try XCTUnwrap(NetworkTotalsMonitor.readInterfaceCounters())
         let loopback = try XCTUnwrap(counters["lo0"])
