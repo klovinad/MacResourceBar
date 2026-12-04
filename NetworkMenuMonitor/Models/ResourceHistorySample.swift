@@ -52,9 +52,35 @@ struct ResourceHistory {
     typealias Metric = MenuBarViewModel.TrayMetric
     static let duration: TimeInterval = 15 * 60
     private(set) var series: [Metric: [HistoryPoint]] = [:]
-    private var appReadings: [Metric: [AppMeasurement]] = [:]
-    private var sessions: [DateInterval] = []
-    private(set) var openedAt: Date?
+
+    private struct AppSession {
+        let start: Date
+        var end: Date?
+        var readings: [Metric: [AppMeasurement]] = [:]
+
+        func contains(_ time: Date) -> Bool {
+            guard time >= start else { return false }
+            guard let end else { return true }
+            return time < end
+        }
+
+        mutating func record(_ measurement: AppMeasurement, metrics: [Metric]) {
+            let cutoff = measurement.interval.end.addingTimeInterval(-ResourceHistory.duration)
+            for metric in metrics {
+                readings[metric, default: []].append(measurement)
+                if let first = readings[metric]?.first, first.interval.end < cutoff {
+                    readings[metric]?.removeAll { $0.interval.end < cutoff }
+                }
+            }
+        }
+    }
+
+    private var sessions: [AppSession] = []
+
+    var openedAt: Date? {
+        guard let session = sessions.last, session.end == nil else { return nil }
+        return session.start
+    }
 
     mutating func record(_ metric: Metric, _ reading: HistoryReading, at time: Date, cadence: TimeInterval) {
         let point = HistoryPoint(time: time, cadence: cadence, reading: reading)
@@ -68,34 +94,35 @@ struct ResourceHistory {
     }
 
     mutating func setAppsOpen(_ open: Bool, at time: Date) {
-        sessions.removeAll { $0.end < time.addingTimeInterval(-Self.duration) }
+        guard open != (openedAt != nil) else { return }
+        let cutoff = time.addingTimeInterval(-Self.duration)
+        sessions.removeAll { session in
+            guard let end = session.end else { return false }
+            return end <= cutoff
+        }
         if open {
-            openedAt = time
-        } else if let start = openedAt {
-            sessions.append(DateInterval(start: start, end: max(start, time)))
-            openedAt = nil
+            sessions.append(AppSession(start: time))
+        } else if let start = openedAt, time > start {
+            sessions[sessions.count - 1].end = time
+        } else {
+            sessions.removeLast()
         }
     }
 
     mutating func recordApps(_ measurement: AppMeasurement, metrics: [Metric]) {
         guard let openedAt, measurement.interval.start >= openedAt else { return }
-        for metric in metrics {
-            appReadings[metric, default: []].append(measurement)
-            let cutoff = measurement.interval.end.addingTimeInterval(-Self.duration)
-            if let first = appReadings[metric]?.first, first.interval.end < cutoff {
-                appReadings[metric]?.removeAll { $0.interval.end < cutoff }
-            }
-        }
+        sessions[sessions.count - 1].record(measurement, metrics: metrics)
     }
 
     func wasOpen(at time: Date) -> Bool {
-        if let openedAt, time >= openedAt { return true }
-        return sessions.contains { $0.start <= time && time < $0.end }
+        sessions.contains { $0.contains(time) }
     }
 
     func attribution(for metric: Metric, at time: Date) -> AppMeasurement? {
-        guard wasOpen(at: time) else { return nil }
-        return appReadings[metric]?.last { $0.interval.start <= time && time <= $0.interval.end }
+        // A shared boundary belongs to the new session. Within it, a sample
+        // still includes its end timestamp.
+        let session = sessions.last { $0.contains(time) }
+        return session?.readings[metric]?.last { $0.interval.start <= time && time <= $0.interval.end }
     }
 
     func reading(for metric: Metric, at time: Date) -> HistoryReading {

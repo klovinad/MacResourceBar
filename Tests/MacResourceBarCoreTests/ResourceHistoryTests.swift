@@ -82,6 +82,67 @@ final class ResourceHistoryTests: XCTestCase {
         XCTAssertNil(history.attribution(for: .cpu, at: time(120)))
     }
 
+    private func cpuMeasurement(from start: Int, to end: Int, value: Double) -> AppMeasurement {
+        AppMeasurement(
+            interval: DateInterval(start: time(start), end: time(end)),
+            leaders: [.cpu: HistoryLeader(name: "Encoder", value: value)]
+        )
+    }
+
+    func testRepeatedOpenPreservesStartAndInFlightMeasurement() {
+        var history = ResourceHistory()
+        history.setAppsOpen(true, at: time(0))
+        history.setAppsOpen(true, at: time(2))
+        history.recordApps(cpuMeasurement(from: 1, to: 3, value: 120), metrics: [.cpu])
+
+        XCTAssertEqual(history.openedAt, time(0))
+        XCTAssertTrue(history.wasOpen(at: time(1)))
+        XCTAssertEqual(history.attribution(for: .cpu, at: time(1))?.leaders[.cpu]?.value, 120)
+    }
+
+    func testSharedBoundaryBelongsToReopenedPanelEvenAfterItCloses() {
+        var history = ResourceHistory()
+        history.setAppsOpen(true, at: time(0))
+        history.recordApps(cpuMeasurement(from: 0, to: 5, value: 12), metrics: [.cpu])
+        history.setAppsOpen(false, at: time(5))
+        history.setAppsOpen(true, at: time(5))
+
+        XCTAssertTrue(history.wasOpen(at: time(5)))
+        XCTAssertNil(history.attribution(for: .cpu, at: time(5)))
+        history.setAppsOpen(false, at: time(7))
+        XCTAssertNil(history.attribution(for: .cpu, at: time(5)))
+        XCTAssertEqual(history.attribution(for: .cpu, at: time(4))?.leaders[.cpu]?.value, 12)
+    }
+
+    func testInstantaneousSessionCannotSupplyTheNextSessionsReading() {
+        var history = ResourceHistory()
+        history.setAppsOpen(true, at: time(3))
+        history.recordApps(cpuMeasurement(from: 3, to: 3, value: 18), metrics: [.cpu])
+        history.setAppsOpen(false, at: time(3))
+        history.setAppsOpen(true, at: time(3))
+
+        XCTAssertNil(history.attribution(for: .cpu, at: time(3)))
+        history.recordApps(cpuMeasurement(from: 3, to: 4, value: 0), metrics: [.cpu])
+        XCTAssertEqual(history.attribution(for: .cpu, at: time(3))?.leaders[.cpu]?.value, 0)
+    }
+
+    func testHundredReopensIsolateBoundariesAndRetainEarlierReadings() {
+        var history = ResourceHistory()
+        history.setAppsOpen(true, at: time(0))
+        for index in 0..<100 {
+            let start = 2 * index
+            let boundary = time(start + 2)
+            history.recordApps(cpuMeasurement(from: start, to: start + 2, value: Double(index)), metrics: [.cpu])
+            history.setAppsOpen(false, at: boundary)
+            history.setAppsOpen(true, at: boundary)
+            XCTAssertNil(history.attribution(for: .cpu, at: boundary))
+        }
+        for index in 0..<100 {
+            let reading = history.attribution(for: .cpu, at: time(2 * index + 1))
+            XCTAssertEqual(reading?.leaders[.cpu]?.value, Double(index))
+        }
+    }
+
     func testMemoryPulseBetweenOneSecondReadingsIsInvisible() throws {
         let monitor = MemoryProcessMonitor()
         let pid = getpid()
