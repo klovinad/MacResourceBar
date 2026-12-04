@@ -198,7 +198,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     }
 
     static func rates(previous: Counters, current: Counters, maximumAge: TimeInterval) -> (download: Double, upload: Double)? {
-        guard !current.interfaces.isEmpty, Set(previous.interfaces.keys) == Set(current.interfaces.keys) else { return nil }
+        guard !current.interfaces.isEmpty, previous.interfaces.count == current.interfaces.count else { return nil }
         var download = 0.0
         var upload = 0.0
         let elapsed = current.uptime - previous.uptime

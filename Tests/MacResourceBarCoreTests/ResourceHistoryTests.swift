@@ -7,6 +7,33 @@ final class ResourceHistoryTests: XCTestCase {
     private func time(_ second: Int) -> Date { origin.addingTimeInterval(Double(second)) }
 
     @MainActor
+    func testIdenticalTrayDigitsKeepDistinctFullPrecisionSamplesWhileClosed() throws {
+        let suite = "MacResourceBar.precision.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        preferences.trayMetricRawValues = ["cpu"]
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        model.setMenuBarLabelStyle(.twoLinesIcons)
+        let values = [21.125, 21.375, 21.125]
+        var titles: [String] = []
+        for (index, value) in values.enumerated() {
+            model.receive(SystemMetricsSample(wallTime: time(3600 + index), cadence: 1, timestamp: time(index),
+                cpuUsagePercent: value, memoryUsagePercent: 45, compressedMemoryBytes: nil, swapUsedBytes: nil,
+                memoryPressure: .normal, diskActivityMBPerSecond: 0, cpuTemperatureCelsius: nil,
+                temperatureWasPolled: false, cpuIsWarmingUp: false, diskIsWarmingUp: false, externalActivities: nil))
+            titles.append(model.menuBarTitle)
+        }
+        XCTAssertEqual(Set(titles).count, 1)
+        XCTAssertTrue(titles[0].contains("21%"))
+        let points = try XCTUnwrap(model.history.series[.cpu])
+        XCTAssertEqual(points.map(\.reading), values.map(HistoryReading.measured))
+        XCTAssertEqual(points.map(\.wallTime), (3600...3602).map(time))
+        XCTAssertEqual(HistoryPlot(points: points, end: time(2)).peak?.time, time(1))
+        XCTAssertFalse(model.history.wasOpen(at: time(1)))
+    }
+
+    @MainActor
     func testIndependentCounterStatesAndClosedPanelPeakAfterFiveMinutes() throws {
         let suite = "MacResourceBar.history.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

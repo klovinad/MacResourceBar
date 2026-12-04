@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private lazy var popoverUpdates = PopoverUpdateRelay(viewModel: viewModel)
     private let responsivenessLog = Logger(subsystem: "com.klovinad.MacResourceBar", category: "Responsiveness")
     private let popover = NSPopover()
+    private var pendingPanelRelease: DispatchWorkItem?
     private let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
     private var renderedStatusItemKey: String?
@@ -36,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         maximumWidth: CGFloat,
         presentation: StatusItemPresentation
     )?
-    private var menuBarTitleObserver: AnyCancellable?
+    private var trayUpdateObserver: AnyCancellable?
     private var trayOrderingObserver: AnyCancellable?
     private var settingsObserver: NSObjectProtocol?
     private var statusItemEventMonitor: Any?
@@ -121,9 +122,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         pinnedPopoverMinX = nil
         pinnedPopoverTopY = nil
         viewModel.setPopoverVisible(false)
-        // Keep the laid-out panel for fast reopening. Its relay suppresses
-        // model invalidations while hidden, so the table does no idle work.
-        popoverUpdates.isActive = false
+        popoverUpdates.pause()
+        // Keep rapid reopenings warm, then release the hidden SwiftUI graph.
+        // The model owns history, filters and the last process snapshot.
+        pendingPanelRelease?.cancel()
+        let release = DispatchWorkItem { [weak self] in
+            guard let self, !self.popover.isShown else { return }
+            self.popover.contentViewController = nil
+            self.pendingPanelRelease = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, !self.popover.isShown else { return }
+                // Return free pages after AppKit finishes tearing down the window.
+                DispatchQueue.global(qos: .utility).async {
+                    malloc_zone_pressure_relief(nil, 0)
+                }
+            }
+        }
+        pendingPanelRelease = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: release)
         updateStatusItemTitle()
         clearStatusItemHighlight()
         DispatchQueue.main.async { [weak self] in
@@ -318,7 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func bindViewModel() {
-        menuBarTitleObserver = viewModel.$menuBarTitle
+        trayUpdateObserver = viewModel.trayNeedsUpdate
             .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItemTitle()
@@ -397,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     @objc
-    private func openSettings(_ sender: AnyObject?) {
+    func openSettings(_ sender: AnyObject?) {
         showSettingsWindow()
     }
 
@@ -495,7 +511,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         ensureStatusItem()
         guard let button = statusItem?.button else { return }
 
-        popoverUpdates.isActive = true
+        pendingPanelRelease?.cancel()
+        pendingPanelRelease = nil
+        popoverUpdates.resume()
         attachPopoverContentIfNeeded()
         updatePopoverSize()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

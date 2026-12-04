@@ -86,9 +86,8 @@ final class AppResourceMonitor: @unchecked Sendable {
     }
 
     func stop() {
-        queue.async { [weak self] in
-            self?.stopLocked()
-        }
+        // Finish teardown on the sampling queue even if the panel releases its monitor.
+        queue.async { self.stopLocked() }
     }
 
     func setPollingInterval(_ interval: TimeInterval) {

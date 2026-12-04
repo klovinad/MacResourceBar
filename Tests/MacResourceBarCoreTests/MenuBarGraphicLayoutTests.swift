@@ -20,6 +20,36 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private func pixels(_ image: NSImage) throws -> [Data] {
+        try image.representations.map {
+            let rep = try XCTUnwrap($0 as? NSBitmapImageRep)
+            return Data(bytes: try XCTUnwrap(rep.bitmapData), count: rep.bytesPerRow * rep.pixelsHigh)
+        }
+    }
+
+    @MainActor
+    func testChangingDigitsAndLabelsMatchFreshRenderingAtBothScales() throws {
+        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons] {
+            func entries(_ label: String, _ value: String) -> [MenuBarGraphicEntry] {
+                [gauge("cpu", value: value), MenuBarGraphicEntry(
+                    id: "disk", label: label, value: "1M", widthTemplate: "999M",
+                    symbolName: "externaldrive", showsLabelWithIcon: true)]
+            }
+            func render(_ label: String, _ value: String) throws -> [Data] {
+                let layout = MenuBarGraphicRenderer.layout(entries: entries(label, value), style: style)
+                return try pixels(MenuBarGraphicRenderer.image(for: layout))
+            }
+            let initial = try render("A", "100%")
+            let updated = try render("A", "0%")
+            let renamed = try render("B", "0%")
+            XCTAssertNotEqual(initial, updated)
+            XCTAssertNotEqual(renamed, updated)
+            XCTAssertEqual(try render("A", "0%"), updated)
+            XCTAssertEqual(try render("A", "100%"), initial)
+        }
+    }
+
     private func gauge(_ id: String, value: String = "48%") -> MenuBarGraphicEntry {
         .init(id: id, label: id.uppercased(), value: value, widthTemplate: "100%", symbolName: "cpu")
     }

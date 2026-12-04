@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Darwin
 import SwiftUI
@@ -155,7 +156,8 @@ final class MenuBarViewModel: ObservableObject {
     @Published private(set) var compressedMemoryBytes: UInt64?
     @Published private(set) var swapUsedBytes: UInt64?
     @Published private(set) var memoryPressure: SystemMetricsSample.MemoryPressure = .normal
-    @Published private(set) var menuBarTitle = "↓ 0M ↑ 0M"
+    var menuBarTitle: String { menuBarDisplayComponents.joined(separator: menuBarComponentSeparator) }
+    let trayNeedsUpdate = PassthroughSubject<Void, Never>()
     @Published var launchAtLoginEnabled = LaunchAtLoginService.isEnabled
     @Published var appDisplayThresholdBytesPerSecond: Double
     @Published private(set) var appResourceFilter: AppResourceFilter
@@ -177,7 +179,7 @@ final class MenuBarViewModel: ObservableObject {
 
     private let preferences: MenuBarPreferences
     private let totalsMonitor = NetworkTotalsMonitor()
-    private let appResourceMonitor = AppResourceMonitor()
+    private var appResourceMonitor: AppResourceMonitor?
     private let systemMetricsMonitor = SystemMetricsMonitor()
     private let smoothingFactor = 0.28
     private let minimumVisibleRate: Double = 16
@@ -275,7 +277,6 @@ final class MenuBarViewModel: ObservableObject {
             storedMetrics,
             using: normalizedTrayMetricOrder
         )
-        refreshMenuBarTitle()
 
         totalsMonitor.onSample = { [weak self] sample in
             Task { @MainActor in
@@ -293,7 +294,7 @@ final class MenuBarViewModel: ObservableObject {
                 self.networkTotalsLastUpdatedAt = sample.timestamp
                 self.networkTotalsStatusMessage = nil
                 self.networkSourceDescription = sample.sourceDescription
-                self.refreshMenuBarTitle()
+                self.trayNeedsUpdate.send()
             }
         }
 
@@ -304,63 +305,23 @@ final class MenuBarViewModel: ObservableObject {
         }
 
         totalsMonitor.onStatusChange = { [weak self] status in
+            // Successful samples clear the status in the same main-actor update.
+            guard let status else { return }
             let time = HistoryClock.now
             let wallTime = Date()
             Task { @MainActor in
                 guard let self else { return }
-                self.networkTotalsStatusMessage = status?.rawValue
-                if let status {
-                    self.history.record(.network, status == .warmingUp ? .warmingUp : .unavailable, at: time, cadence: self.systemCadence, wallTime: wallTime)
-                    self.totalDownloadBytesPerSecond = 0
-                    self.totalUploadBytesPerSecond = 0
-                    self.networkTotalsLastUpdatedAt = nil
-                    self.refreshMenuBarTitle()
-                }
-            }
-        }
-
-        appResourceMonitor.onUpdate = { [weak self] update in
-            Task { @MainActor [weak self] in
-                self?.receive(update)
-            }
-        }
-
-        appResourceMonitor.onStatusChange = { [weak self] sessionID, message in
-            Task { @MainActor [weak self] in
-                guard let self, self.history.activeSessionID == sessionID else { return }
-                self.perAppStatusMessage = message
+                self.networkTotalsStatusMessage = status.rawValue
+                self.history.record(.network, status == .warmingUp ? .warmingUp : .unavailable, at: time, cadence: self.systemCadence, wallTime: wallTime)
+                self.totalDownloadBytesPerSecond = 0
+                self.totalUploadBytesPerSecond = 0
+                self.networkTotalsLastUpdatedAt = nil
+                self.trayNeedsUpdate.send()
             }
         }
 
         systemMetricsMonitor.onSample = { [weak self] sample in
-            Task { @MainActor in
-                guard let self else { return }
-                if let value = sample.cpuUsagePercent {
-                    self.cpuUsagePercent = value
-                    self.cpuMetricIsAvailable = true
-                } else {
-                    self.cpuMetricIsAvailable = false
-                }
-                if let value = sample.memoryUsagePercent {
-                    self.memoryUsagePercent = value
-                    self.memoryMetricIsAvailable = true
-                } else {
-                    self.memoryMetricIsAvailable = false
-                }
-                if let value = sample.diskActivityMBPerSecond {
-                    self.diskActivityMBPerSecond = value
-                    self.diskMetricIsAvailable = true
-                } else {
-                    self.diskMetricIsAvailable = false
-                }
-                self.cpuTemperatureCelsius = sample.cpuTemperatureCelsius
-                self.compressedMemoryBytes = sample.compressedMemoryBytes
-                self.swapUsedBytes = sample.swapUsedBytes
-                self.memoryPressure = sample.memoryPressure
-                self.systemMetricsLastUpdatedAt = sample.timestamp
-                self.recordHistory(sample)
-                self.refreshMenuBarTitle()
-            }
+            self?.receive(sample)
         }
 
         if startMonitoring {
@@ -369,6 +330,53 @@ final class MenuBarViewModel: ObservableObject {
             systemMetricsMonitor.start()
             applyRefreshMode()
         }
+    }
+
+    func receive(_ sample: SystemMetricsSample) {
+        if let value = sample.cpuUsagePercent {
+            cpuUsagePercent = value
+            cpuMetricIsAvailable = true
+        } else {
+            cpuMetricIsAvailable = false
+        }
+        if let value = sample.memoryUsagePercent {
+            memoryUsagePercent = value
+            memoryMetricIsAvailable = true
+        } else {
+            memoryMetricIsAvailable = false
+        }
+        if let value = sample.diskActivityMBPerSecond {
+            diskActivityMBPerSecond = value
+            diskMetricIsAvailable = true
+        } else {
+            diskMetricIsAvailable = false
+        }
+        cpuTemperatureCelsius = sample.cpuTemperatureCelsius
+        compressedMemoryBytes = sample.compressedMemoryBytes
+        swapUsedBytes = sample.swapUsedBytes
+        memoryPressure = sample.memoryPressure
+        systemMetricsLastUpdatedAt = sample.timestamp
+        recordHistory(sample)
+        trayNeedsUpdate.send()
+    }
+
+    private func makeAppMonitor() -> AppResourceMonitor {
+        let monitor = AppResourceMonitor()
+        monitor.onUpdate = { [weak self] update in
+            Task { @MainActor [weak self] in
+                self?.receive(update)
+            }
+        }
+
+        monitor.onStatusChange = { [weak self] sessionID, message in
+            Task { @MainActor [weak self] in
+                guard let self, self.history.activeSessionID == sessionID else { return }
+                self.perAppStatusMessage = message
+            }
+        }
+
+        monitor.setPollingInterval(highRefreshEnabled ? RefreshProfile.highAppInterval : RefreshProfile.lowAppInterval)
+        return monitor
     }
 
     private func receive(_ update: AppResourceMonitor.Update) {
@@ -802,7 +810,7 @@ final class MenuBarViewModel: ObservableObject {
         networkTotalsLastUpdatedAt = nil
         networkTotalsStatusMessage = "Waiting for \(source.label.lowercased()) traffic"
         totalsMonitor.setSource(source)
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func setAppSearchText(_ text: String) {
@@ -840,7 +848,7 @@ final class MenuBarViewModel: ObservableObject {
         guard menuBarLabelStyle != style else { return }
         menuBarLabelStyle = style
         preferences.menuBarLabelStyleRawValue = style.rawValue
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func moveMenuBarLabelStyle(_ direction: MoveCommandDirection) {
@@ -858,9 +866,13 @@ final class MenuBarViewModel: ObservableObject {
         appSnapshotsAreFresh = false
 
         if let sessionID = history.activeSessionID {
-            appResourceMonitor.start(sessionID: sessionID)
+            let monitor = makeAppMonitor()
+            appResourceMonitor = monitor
+            monitor.start(sessionID: sessionID)
         } else {
-            appResourceMonitor.stop()
+            appResourceMonitor?.stop()
+            appResourceMonitor = nil
+            cachedAppSnapshotLists = nil
         }
         updateSystemCollectionOptions()
     }
@@ -882,7 +894,7 @@ final class MenuBarViewModel: ObservableObject {
         }
 
         refreshExternalDiskSelection()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func externalDiskSelected(_ disk: ExternalDiskActivity) -> Bool {
@@ -907,7 +919,7 @@ final class MenuBarViewModel: ObservableObject {
             preferences.selectedExternalDiskIDs = selectedExternalDiskIDs
             refreshExternalDiskSelection()
             toggleTrayMetric(.externalDisk)
-            refreshMenuBarTitle()
+            trayNeedsUpdate.send()
             return
         }
 
@@ -936,7 +948,7 @@ final class MenuBarViewModel: ObservableObject {
 
         preferences.selectedExternalDiskIDs = selectedExternalDiskIDs
         refreshExternalDiskSelection()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func terminateProcess(_ snapshot: AppResourceSnapshot) {
@@ -986,7 +998,7 @@ final class MenuBarViewModel: ObservableObject {
 
     func stopMonitoring() {
         totalsMonitor.stop()
-        appResourceMonitor.stop()
+        appResourceMonitor?.stop()
         systemMetricsMonitor.stop()
     }
 
@@ -1015,7 +1027,7 @@ final class MenuBarViewModel: ObservableObject {
         }
         persistTrayConfiguration()
         updateSystemCollectionOptions()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func toggleTrayMetric(_ metric: TrayMetric) {
@@ -1031,7 +1043,7 @@ final class MenuBarViewModel: ObservableObject {
 
         persistTrayConfiguration()
         updateSystemCollectionOptions()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func moveTrayMetricToEnd(_ metric: TrayMetric) {
@@ -1041,7 +1053,7 @@ final class MenuBarViewModel: ObservableObject {
         trayMetricOrder = Self.normalizedTrayMetricOrder(from: updatedOrder)
         selectedTrayMetrics = Self.normalizedSelectedMetrics(selectedTrayMetrics, using: trayMetricOrder)
         persistTrayConfiguration()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func moveTrayMetrics(fromOffsets offsets: IndexSet, toOffset destination: Int) {
@@ -1049,7 +1061,7 @@ final class MenuBarViewModel: ObservableObject {
         trayMetricOrder = Self.normalizedTrayMetricOrder(from: trayMetricOrder)
         selectedTrayMetrics = Self.normalizedSelectedMetrics(selectedTrayMetrics, using: trayMetricOrder)
         persistTrayConfiguration()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     func moveTrayMetric(
@@ -1078,7 +1090,7 @@ final class MenuBarViewModel: ObservableObject {
         trayMetricOrder = updatedOrder
         selectedTrayMetrics = Self.normalizedSelectedMetrics(selectedTrayMetrics, using: trayMetricOrder)
         persistTrayConfiguration()
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     private func miniTraySlots(for metric: TrayMetric) -> [MenuBarDisplaySlot] {
@@ -1590,7 +1602,7 @@ final class MenuBarViewModel: ObservableObject {
         totalUploadBytesPerSecond = 0
         networkTotalsLastUpdatedAt = nil
         networkTotalsStatusMessage = "Waiting for network traffic sample"
-        refreshMenuBarTitle()
+        trayNeedsUpdate.send()
     }
 
     private func applyRefreshMode() {
@@ -1600,7 +1612,7 @@ final class MenuBarViewModel: ObservableObject {
         systemMetricsMonitor.setPollingInterval(
             highRefreshEnabled ? RefreshProfile.highSystemInterval : RefreshProfile.lowSystemInterval
         )
-        appResourceMonitor.setPollingInterval(
+        appResourceMonitor?.setPollingInterval(
             highRefreshEnabled ? RefreshProfile.highAppInterval : RefreshProfile.lowAppInterval
         )
         updateSystemCollectionOptions()
@@ -1623,7 +1635,6 @@ final class MenuBarViewModel: ObservableObject {
         availableExternalDiskActivities = activities
         migrateExternalDiskSelectionIfNeeded(using: activities)
         refreshExternalDiskSelection()
-        refreshMenuBarTitle()
     }
 
     private func refreshExternalDiskSelection() {
@@ -1655,12 +1666,6 @@ final class MenuBarViewModel: ObservableObject {
         preferences.selectedExternalDiskIDs = migrated
     }
 
-    private func refreshMenuBarTitle() {
-        let title = resolvedMenuBarTitle()
-        guard title != menuBarTitle else { return }
-        menuBarTitle = title
-    }
-
     func recordHistory(_ sample: SystemMetricsSample) {
         let sampleCadence = sample.cadence ?? systemCadence
         func record(_ metric: TrayMetric, _ value: Double?, warming: Bool = false, cadence: TimeInterval? = nil) {
@@ -1686,10 +1691,6 @@ final class MenuBarViewModel: ObservableObject {
 
     private func percentString(_ value: Double) -> String {
         String(format: "%.0f%%", value)
-    }
-
-    private func resolvedMenuBarTitle() -> String {
-        menuBarDisplayComponents.joined(separator: menuBarComponentSeparator)
     }
 
     private static func normalizedTrayMetricOrder(from metrics: [TrayMetric]) -> [TrayMetric] {

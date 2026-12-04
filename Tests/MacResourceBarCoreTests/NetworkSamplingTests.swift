@@ -19,6 +19,13 @@ final class NetworkSamplingTests: XCTestCase {
         XCTAssertNil(NetworkTotalsMonitor.parseInterfaceMessages(Data([0, 0, 0, 0])) { _ in "en0" })
     }
 
+    func testEqualInterfaceCountsCannotBridgeARouteChange() {
+        let counters = NetworkTotalsMonitor.InterfaceCounters(index: 1, flags: 0, inBytes: 20, outBytes: 30)
+        let before = NetworkTotalsMonitor.Counters(uptime: 1, interfaces: ["en0": counters])
+        let after = NetworkTotalsMonitor.Counters(uptime: 2, interfaces: ["en1": counters])
+        XCTAssertNil(NetworkTotalsMonitor.rates(previous: before, current: after, maximumAge: 8))
+    }
+
     func testNetworkRatesCross4GiBAndDetectResetsBeforeSumming() throws {
         typealias C = NetworkTotalsMonitor.InterfaceCounters
         typealias S = NetworkTotalsMonitor.Counters

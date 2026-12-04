@@ -7,16 +7,22 @@ import UniformTypeIdentifiers
 @MainActor
 final class PopoverUpdateRelay: ObservableObject {
     @Published private var revision = 0
-    var isActive = false {
-        didSet { if isActive { revision &+= 1 } }
-    }
+    @Published var compactMetricsExpanded = false
+    private let viewModel: MenuBarViewModel
     private var subscription: AnyCancellable?
 
     init(viewModel: MenuBarViewModel) {
+        self.viewModel = viewModel
+    }
+
+    func pause() { subscription = nil }
+
+    func resume() {
+        revision &+= 1
         subscription = viewModel.objectWillChange
             .debounce(for: .milliseconds(16), scheduler: RunLoop.main)
             .sink { [weak self] in
-                guard let self, self.isActive else { return }
+                guard let self else { return }
                 self.revision &+= 1
             }
     }
@@ -132,7 +138,6 @@ struct MenuBarPopoverView: View {
     @State private var lockedAppOrder: [String]?
     @State private var isAppTableHovered = false
     @State private var focusedAppControlKey: String?
-    @State private var compactMetricsExpanded = false
     @State private var inspection: HistorySelection?
     @FocusState private var focusedTrayMetric: MenuBarViewModel.TrayMetric?
     @FocusState private var focusedExternalDiskID: String?
@@ -182,7 +187,7 @@ struct MenuBarPopoverView: View {
     private func mainLayout(isCompact: Bool, availableWidth: CGFloat) -> some View {
         if isCompact {
             VStack(alignment: .leading, spacing: 8) {
-                DisclosureGroup(isExpanded: $compactMetricsExpanded) {
+                DisclosureGroup(isExpanded: $updates.compactMetricsExpanded) {
                     sidebar
                         .frame(maxHeight: 190, alignment: .topLeading)
                         .padding(.top, 6)
@@ -542,7 +547,7 @@ struct MenuBarPopoverView: View {
             HistoryChart(metric: trayMetric, points: viewModel.history.series[trayMetric] ?? [],
                          end: HistoryClock.now, color: color, selection: nil) { point in
                 inspection = HistorySelection(metric: trayMetric, point: point)
-                compactMetricsExpanded = false
+                updates.compactMetricsExpanded = false
             }
             .frame(height: 21)
             .padding(.horizontal, 10)

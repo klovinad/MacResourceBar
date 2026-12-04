@@ -34,6 +34,18 @@ enum MenuBarGraphicRenderer {
         let columns: [Column]
         let size: NSSize
         let hiddenCount: Int
+
+        fileprivate func hasSameLabels(as other: Layout) -> Bool {
+            guard style == other.style, size == other.size else { return false }
+            return columns.elementsEqual(other.columns) { a, b in
+                a.x == b.x && a.width == b.width && a.labelWidth == b.labelWidth
+                    && a.entries.elementsEqual(b.entries) { left, right in
+                        left.label == right.label && left.symbolName == right.symbolName
+                            && left.showsLabelWithIcon == right.showsLabelWithIcon
+                            && left.pairID == right.pairID
+                    }
+            }
+        }
     }
 
     static func groups(for entries: [MenuBarGraphicEntry], style: Style) -> [[MenuBarGraphicEntry]] {
@@ -88,7 +100,7 @@ enum MenuBarGraphicRenderer {
                 context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-                draw(layout, color: .black)
+                draw(layout, color: .black, in: context)
                 NSGraphicsContext.restoreGraphicsState()
             }
             if let bitmap = context.makeImage() {
@@ -102,19 +114,35 @@ enum MenuBarGraphicRenderer {
         return image
     }
 
-    private static func draw(_ layout: Layout, color: NSColor) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+    // Only the values change on most ticks. Keep one transparent backing
+    // image for two-line labels, including disk names, geometry and overflow.
+    private static var labels: (layout: Layout, image: CGImage)?
+
+    private static func draw(_ layout: Layout, color: NSColor, in context: CGContext) {
+        if layout.style.isTwoLines {
+            if let labels, layout.hasSameLabels(as: labels.layout) {
+                context.draw(labels.image, in: CGRect(origin: .zero, size: layout.size))
+            } else {
+                for column in layout.columns {
+                    for (index, entry) in column.entries.enumerated() {
+                        let rowY = rowOrigin(index, in: column)
+                        let x = twoLineFrames(for: entry, column: column, style: layout.style).labelX
+                        if let symbol = twoLineSymbol(for: entry, style: layout.style) {
+                            draw(symbol, in: NSRect(x: x, y: rowY + 0.5, width: column.labelWidth, height: 10))
+                        } else {
+                            draw(entry.label, font: smallFont, x: x, rowY: rowY, rowHeight: 11, context: context)
+                        }
+                    }
+                }
+                labels = context.makeImage().map { (layout, $0) }
+            }
+        }
         let font = font(for: layout.style)
         for column in layout.columns {
             if layout.style.isTwoLines {
                 for (index, entry) in column.entries.enumerated() {
-                    let rowY: CGFloat = column.entries.count == 1 ? 5.5 : (index == 0 ? 11 : 0)
+                    let rowY = rowOrigin(index, in: column)
                     let frames = twoLineFrames(for: entry, column: column, style: layout.style)
-                    if let symbol = twoLineSymbol(for: entry, style: layout.style) {
-                        draw(symbol, in: NSRect(x: frames.labelX, y: rowY + 0.5, width: column.labelWidth, height: 10))
-                    } else {
-                        draw(entry.label, font: font, x: frames.labelX, rowY: rowY, rowHeight: 11, context: context)
-                    }
                     draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context)
                 }
             } else {
@@ -143,6 +171,10 @@ enum MenuBarGraphicRenderer {
                 }
             }
         }
+    }
+
+    private static func rowOrigin(_ index: Int, in column: Column) -> CGFloat {
+        column.entries.count == 1 ? 5.5 : (index == 0 ? 11 : 0)
     }
 
     /// Align the value edge next to its identifier, independent of digit count
@@ -234,7 +266,7 @@ enum MenuBarGraphicRenderer {
 
     private static let glyphs: NSCache<NSString, GlyphRun> = {
         let cache = NSCache<NSString, GlyphRun>()
-        cache.countLimit = 512
+        cache.countLimit = 128
         return cache
     }()
 

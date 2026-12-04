@@ -96,7 +96,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         static let max = 4
     }
 
-    var onSample: ((SystemMetricsSample) -> Void)?
+    var onSample: (@MainActor (SystemMetricsSample) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.SystemMetricsMonitor", qos: .utility)
     private var timer: DispatchSourceTimer?
