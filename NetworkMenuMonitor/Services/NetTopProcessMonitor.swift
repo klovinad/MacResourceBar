@@ -13,7 +13,7 @@ struct NetworkProcessSample {
 }
 
 final class NetworkProcessMonitor: @unchecked Sendable {
-    var onUpdate: (([NetworkProcessSample], DateInterval) -> Void)?
+    var onUpdate: (([NetworkProcessSample], [pid_t: ProcessIdentity], DateInterval, Date) -> Void)?
     var onStatusChange: ((String?) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.NetworkProcessMonitor")
@@ -109,7 +109,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
 
     private func stopLocked() {
         isRunning = false
-        lifecycleGeneration &+= 1
+        invalidateBaselineLocked()
         restartWorkItem?.cancel()
         restartWorkItem = nil
         watchdogTimer?.cancel()
@@ -139,7 +139,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
 
         let maximumSilence = max(8, pollingInterval * 2 + 5)
         if let lastFrameTimestamp,
-           ProcessInfo.processInfo.systemUptime - lastFrameTimestamp > maximumSilence {
+           HistoryClock.seconds - lastFrameTimestamp > maximumSilence {
             scheduleRestartLocked(reason: "nettop stopped producing data")
         }
     }
@@ -202,7 +202,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
             errorBuffer.removeAll(keepingCapacity: true)
             frameCounters.removeAll(keepingCapacity: true)
             hasOpenFrame = false
-            lastFrameTimestamp = ProcessInfo.processInfo.systemUptime
+            lastFrameTimestamp = HistoryClock.seconds
         } catch {
             newOutputPipe.fileHandleForReading.readabilityHandler = nil
             newErrorPipe.fileHandleForReading.readabilityHandler = nil
@@ -246,12 +246,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         guard case let .process(pid, processToken, bytesIn, bytesOut) = record else { return }
 
         if let existing = frameCounters[pid] {
-            frameCounters[pid] = CumulativeProcessCounters(
-                processToken: existing.processToken,
-                bytesIn: Self.saturatedSum(existing.bytesIn, bytesIn),
-                bytesOut: Self.saturatedSum(existing.bytesOut, bytesOut),
-                identity: existing.identity
-            )
+            frameCounters[pid] = existing.repeated(token: processToken, incoming: bytesIn, outgoing: bytesOut)
         } else {
             frameCounters[pid] = CumulativeProcessCounters(
                 processToken: processToken,
@@ -263,7 +258,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
     }
 
     private func finishFrameLocked() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = HistoryClock.seconds
         lastFrameTimestamp = now
         validFramesSinceLaunch += 1
         if validFramesSinceLaunch >= 2 {
@@ -295,7 +290,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         lastPublishedSnapshot = currentSnapshot
         let rates = Self.rateSamples(previous: previous, current: currentSnapshot)
         hasUsableRateSample = true
-        let end = Date()
+        let end = Date(timeIntervalSinceReferenceDate: now)
         let interval = DateInterval(start: end.addingTimeInterval(-baselineAge), end: end)
         resolveMetadataAndPublish(rates, interval: interval, lifecycleGeneration: lifecycleGeneration)
     }
@@ -324,7 +319,7 @@ final class NetworkProcessMonitor: @unchecked Sendable {
             consecutiveRestartCount = 0
             // The first cumulative snapshot is only a baseline. Take the
             // second promptly so initial opening has no five- or ten-second
-            // false-zero window. Reopens reuse the retained baseline.
+            // false-zero window.
             scheduleLaunchLocked(after: hasUsableRateSample ? networkSamplingInterval : 1)
             return
         }
@@ -337,8 +332,17 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         scheduleRestartLocked(reason: nil)
     }
 
+    private func invalidateBaselineLocked() {
+        // Discard pending metadata callbacks as well as the counters they used.
+        lifecycleGeneration &+= 1
+        lastPublishedSnapshot = nil
+        hasUsableRateSample = false
+        validFramesSinceLaunch = 0
+    }
+
     private func scheduleRestartLocked(reason: String?) {
         guard isRunning, restartWorkItem == nil else { return }
+        invalidateBaselineLocked()
         if let reason {
             publishStatus("Per-app monitoring is restarting because \(reason).")
         }
@@ -409,8 +413,6 @@ final class NetworkProcessMonitor: @unchecked Sendable {
             guard let download = CounterRatePolicy.rate(current: currentCounters.bytesIn, previous: previousCounters.bytesIn, elapsed: elapsed, maximumAge: 15),
                   let upload = CounterRatePolicy.rate(current: currentCounters.bytesOut, previous: previousCounters.bytesOut, elapsed: elapsed, maximumAge: 15) else { continue }
 
-            guard download > 0 || upload > 0 else { continue }
-
             samples.append(RawRateSample(
                 pid: pid,
                 processToken: currentCounters.processToken,
@@ -424,10 +426,15 @@ final class NetworkProcessMonitor: @unchecked Sendable {
     }
 
     private func resolveMetadataAndPublish(_ rates: [RawRateSample], interval: DateInterval, lifecycleGeneration: UInt64) {
+        let wallEnd = Date()
+        let idle = Dictionary(uniqueKeysWithValues: rates.filter {
+            $0.downloadBytesPerSecond == 0 && $0.uploadBytesPerSecond == 0
+        }.map { ($0.pid, $0.identity) })
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 
             let samples = rates.compactMap { rate -> NetworkProcessSample? in
+                guard idle[rate.pid] == nil else { return nil }
                 let metadata = AppMetadata(processToken: rate.processToken)
                 guard metadata.pid == rate.pid,
                       ProcessIdentity.capture(for: rate.pid) == rate.identity else { return nil }
@@ -453,21 +460,9 @@ final class NetworkProcessMonitor: @unchecked Sendable {
                 }
 
                 let onUpdate = self.onUpdate
-                onUpdate?(samples, interval)
+                onUpdate?(samples, idle, interval, wallEnd)
             }
         }
-    }
-
-    private static func extractPID(from token: String) -> pid_t? {
-        guard let separator = token.lastIndex(of: ".") else { return nil }
-        let pidCandidate = token[token.index(after: separator)...]
-        guard let value = Int32(pidCandidate) else { return nil }
-        return pid_t(value)
-    }
-
-    private static func saturatedSum(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
-        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? .max : sum
     }
 
     private func publishStatus(_ message: String?) {
@@ -486,6 +481,13 @@ final class NetworkProcessMonitor: @unchecked Sendable {
         let bytesIn: UInt64
         let bytesOut: UInt64
         let identity: ProcessIdentity?
+
+        // nettop -P already aggregates a process. Conflicting rows cannot
+        // establish a baseline for that PID.
+        func repeated(token: String, incoming: UInt64, outgoing: UInt64) -> Self {
+            if token == processToken, incoming == bytesIn, outgoing == bytesOut { return self }
+            return Self(processToken: token, bytesIn: incoming, bytesOut: outgoing, identity: nil)
+        }
     }
 
     struct CumulativeSnapshot {

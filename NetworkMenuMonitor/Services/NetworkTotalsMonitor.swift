@@ -7,6 +7,8 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     typealias Source = NetworkInterfaceScope
 
     struct Sample {
+        let wallTime = Date()
+        let cadence: TimeInterval
         let timestamp: Date
         let downloadBytesPerSecond: Double
         let uploadBytesPerSecond: Double
@@ -95,7 +97,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     }
 
     private func poll() {
-        let now = Date()
+        let now = HistoryClock.now
         guard let current = readCounters() else {
             lastCounters = nil
             onStatusChange?(.unavailable)
@@ -121,7 +123,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
         lastCounters = current
         onStatusChange?(nil)
         onSample?(Sample(
-            timestamp: now,
+            cadence: pollingInterval, timestamp: now,
             downloadBytesPerSecond: rates.download,
             uploadBytesPerSecond: rates.upload,
             sourceDescription: current.sourceDescription
@@ -139,7 +141,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
                 && NetworkInterfacePolicy.includes(name, scope: source, primaryInterface: primary)
         }
         guard !included.isEmpty else { return nil }
-        return Counters(uptime: ProcessInfo.processInfo.systemUptime, interfaces: included)
+        return Counters(uptime: HistoryClock.seconds, interfaces: included)
     }
 
     // getifaddrs exposes 32-bit if_data byte counters on macOS. NET_RT_IFLIST2
@@ -196,7 +198,7 @@ final class NetworkTotalsMonitor: @unchecked Sendable {
     }
 
     static func rates(previous: Counters, current: Counters, maximumAge: TimeInterval) -> (download: Double, upload: Double)? {
-        guard Set(previous.interfaces.keys) == Set(current.interfaces.keys) else { return nil }
+        guard !current.interfaces.isEmpty, Set(previous.interfaces.keys) == Set(current.interfaces.keys) else { return nil }
         var download = 0.0
         var upload = 0.0
         let elapsed = current.uptime - previous.uptime

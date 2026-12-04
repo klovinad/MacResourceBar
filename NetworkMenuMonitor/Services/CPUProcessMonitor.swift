@@ -16,7 +16,7 @@ final class CPUProcessMonitor {
 
     init(
         readTaskInfo: @escaping (pid_t) -> TaskInfo? = CPUProcessMonitor.readTaskInfo,
-        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping () -> TimeInterval = { HistoryClock.seconds }
     ) {
         self.readTaskInfo = readTaskInfo
         self.clock = clock

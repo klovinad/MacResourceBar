@@ -28,7 +28,11 @@ jobs:
           swiftc -typecheck script/measure_overhead.swift
 
       - name: Test monitors, filters, preferences and formatting
-        run: swift test
+        run: HISTORY_FULL=1 swift test
+
+      - name: Challenge history assertions with single faults
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 script/test_history_mutations.py
 
       - name: Build universal Release app
         run: |

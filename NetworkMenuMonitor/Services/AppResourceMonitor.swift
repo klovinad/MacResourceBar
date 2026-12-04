@@ -4,6 +4,8 @@ import Darwin
 
 final class AppResourceMonitor: @unchecked Sendable {
     struct Update {
+        let sessionID: UUID
+        let wallEnd: Date
         let snapshots: [AppResourceSnapshot]
         let interval: DateInterval?
         let networkOnly: Bool
@@ -11,10 +13,12 @@ final class AppResourceMonitor: @unchecked Sendable {
 
     var onUpdate: ((Update) -> Void)?
     private var lastTick: Date?
-    var onStatusChange: ((String?) -> Void)?
+    var onStatusChange: ((UUID, String?) -> Void)?
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.AppResourceMonitor")
-    private let networkMonitor = NetworkProcessMonitor()
+    private var networkMonitor: NetworkProcessMonitor?
+    private var idleNetwork: [pid_t: ProcessIdentity] = [:]
+    private var sampledStarts: [pid_t: UInt64] = [:]
     private let cpuMonitor = CPUProcessMonitor()
     private let memoryMonitor = MemoryProcessMonitor()
     private let diskMonitor = DiskProcessMonitor()
@@ -27,37 +31,13 @@ final class AppResourceMonitor: @unchecked Sendable {
     private var latestMemory: [pid_t: UInt64] = [:]
     private var latestDisk: [pid_t: DiskProcessSample] = [:]
     private var latestProcessMetadataByPid: [pid_t: ProcessMetadata] = [:]
-    private var isRunning = false
+    private var sessionID: UUID?
     private var completedSampleCount = 0
     private var cachedRunningApplicationMetadata: [pid_t: ProcessMetadata] = [:]
     private var inventoryChanged = true
     private var inventoryObservation: NSKeyValueObservation?
 
     init() {
-        networkMonitor.onUpdate = { [weak self] samples, interval in
-            guard let monitor = self else { return }
-            monitor.queue.async { [monitor] in
-                guard monitor.isRunning else { return }
-                let byPid = Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, $0) })
-                monitor.latestNetwork = byPid
-                monitor.latestNetworkSampleAt = ProcessInfo.processInfo.systemUptime
-                monitor.publishIfNeeded(networkInterval: interval)
-            }
-        }
-
-        networkMonitor.onStatusChange = { [weak self] message in
-            guard let monitor = self else { return }
-            monitor.queue.async {
-                guard monitor.isRunning else { return }
-                if message != nil {
-                    monitor.latestNetwork.removeAll(keepingCapacity: true)
-                    monitor.latestNetworkSampleAt = nil
-                    monitor.publishIfNeeded()
-                }
-                monitor.publishStatus(message)
-            }
-        }
-
         // The launch/terminate notifications omit some accessory applications.
         // Observe the actual process list; resolve app metadata only on an
         // active sampling tick, coalescing inventory churn between ticks.
@@ -67,9 +47,41 @@ final class AppResourceMonitor: @unchecked Sendable {
         }
     }
 
-    func start() {
+    private func startNetwork(sessionID: UUID) {
+        let networkMonitor = NetworkProcessMonitor()
+        self.networkMonitor = networkMonitor
+        networkMonitor.onUpdate = { [weak self] samples, idle, interval, wallEnd in
+            guard let monitor = self else { return }
+            monitor.queue.async { [monitor] in
+                guard monitor.sessionID == sessionID else { return }
+                let byPid = Dictionary(samples.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
+                monitor.latestNetwork = byPid
+                monitor.idleNetwork = idle
+                monitor.latestNetworkSampleAt = interval.end.timeIntervalSinceReferenceDate
+                monitor.publishIfNeeded(networkInterval: interval, wallEnd: wallEnd)
+            }
+        }
+
+        networkMonitor.onStatusChange = { [weak self] message in
+            guard let monitor = self else { return }
+            monitor.queue.async {
+                guard monitor.sessionID == sessionID else { return }
+                if message != nil {
+                    monitor.latestNetwork.removeAll(keepingCapacity: true)
+                    monitor.idleNetwork.removeAll()
+                    monitor.latestNetworkSampleAt = nil
+                    monitor.publishIfNeeded()
+                }
+                monitor.publishStatus(message)
+            }
+        }
+        networkMonitor.setPollingInterval(pollingInterval)
+        networkMonitor.start()
+    }
+
+    func start(sessionID: UUID) {
         queue.async { [weak self] in
-            self?.startLocked()
+            self?.startLocked(sessionID: sessionID)
         }
     }
 
@@ -79,17 +91,12 @@ final class AppResourceMonitor: @unchecked Sendable {
         }
     }
 
-    func restart() {
-        stop()
-        start()
-    }
-
     func setPollingInterval(_ interval: TimeInterval) {
         let normalizedInterval = max(interval, 1)
         queue.async {
             guard abs(normalizedInterval - self.pollingInterval) > 0.01 else { return }
             self.pollingInterval = normalizedInterval
-            self.networkMonitor.setPollingInterval(normalizedInterval)
+            self.networkMonitor?.setPollingInterval(normalizedInterval)
             if self.timer != nil {
                 self.timer?.cancel()
                 let nextDelay = self.completedSampleCount < 2
@@ -100,15 +107,13 @@ final class AppResourceMonitor: @unchecked Sendable {
         }
     }
 
-    private func startLocked() {
-        guard !isRunning else { return }
-
-        isRunning = true
+    private func startLocked(sessionID: UUID) {
+        guard self.sessionID == nil else { return }
+        self.sessionID = sessionID
         completedSampleCount = 0
         inventoryChanged = true
         publishStatus(nil)
-        networkMonitor.setPollingInterval(pollingInterval)
-        networkMonitor.start()
+        startNetwork(sessionID: sessionID)
         // Prime cumulative CPU/disk counters immediately, then take a usable
         // second sample after one second even in the 10-second refresh mode.
         tick()
@@ -118,7 +123,9 @@ final class AppResourceMonitor: @unchecked Sendable {
     private func stopLocked() {
         timer?.cancel()
         timer = nil
-        isRunning = false
+        sessionID = nil
+        idleNetwork.removeAll()
+        sampledStarts.removeAll()
         completedSampleCount = 0
         latestNetwork.removeAll(keepingCapacity: false)
         latestNetworkSampleAt = nil
@@ -129,7 +136,8 @@ final class AppResourceMonitor: @unchecked Sendable {
         lastTick = nil
         cpuMonitor.reset()
         diskMonitor.reset()
-        networkMonitor.stop()
+        networkMonitor?.stop()
+        networkMonitor = nil
         // Keep the last published snapshot while the popover is closed. Clearing
         // it made every reopen flash an incorrect empty table before the first
         // fresh sample arrived.
@@ -146,12 +154,13 @@ final class AppResourceMonitor: @unchecked Sendable {
     }
 
     private func tick() {
+        guard let sessionID else { return }
         if inventoryChanged {
             cachedRunningApplicationMetadata = Self.readRunningApplicationMetadataByPid()
             inventoryChanged = false
         }
         let metadataByPid = Self.metadataIncludingDescendants(
-            of: cachedRunningApplicationMetadata
+            of: cachedRunningApplicationMetadata, starts: &sampledStarts
         )
         latestProcessMetadataByPid = metadataByPid
         // Include descendants so renderer/helper CPU, memory and disk activity
@@ -165,26 +174,26 @@ final class AppResourceMonitor: @unchecked Sendable {
         latestMemory = memoryMonitor.sample(activePids: activePids)
         latestDisk = diskMonitor.sample(activePids: activePids, maximumAge: maximumAge)
         completedSampleCount += 1
-        let end = Date()
+        let end = HistoryClock.now
         defer { lastTick = end }
         if let start = lastTick, end >= start {
             let interval = end.timeIntervalSince(start) <= maximumAge ? DateInterval(start: start, end: end) : nil
-            onUpdate?(Update(snapshots: collectSnapshots(metadataByPid: metadataByPid), interval: interval, networkOnly: false))
+            onUpdate?(Update(sessionID: sessionID, wallEnd: Date(), snapshots: collectSnapshots(metadataByPid: metadataByPid), interval: interval, networkOnly: false))
         }
     }
 
     private func publishStatus(_ message: String?) {
-        onStatusChange?(message)
+        if let sessionID { onStatusChange?(sessionID, message) }
     }
 
-    private func publishIfNeeded(networkInterval: DateInterval? = nil) {
-        guard isRunning, completedSampleCount >= 2 else { return }
+    private func publishIfNeeded(networkInterval: DateInterval? = nil, wallEnd: Date = Date()) {
+        guard let sessionID, completedSampleCount >= 1 else { return }
         let snapshots = collectSnapshots(
             metadataByPid: latestProcessMetadataByPid.isEmpty
                 ? cachedRunningApplicationMetadata
                 : latestProcessMetadataByPid
         )
-        onUpdate?(Update(snapshots: snapshots, interval: networkInterval, networkOnly: true))
+        onUpdate?(Update(sessionID: sessionID, wallEnd: wallEnd, snapshots: snapshots, interval: networkInterval, networkOnly: true))
     }
 
     private func collectSnapshots(metadataByPid: [pid_t: ProcessMetadata]) -> [AppResourceSnapshot] {
@@ -194,24 +203,25 @@ final class AppResourceMonitor: @unchecked Sendable {
             .union(latestMemory.keys)
             .union(latestDisk.keys)
 
+        let networkIsFresh = latestNetworkSampleAt.map {
+            SamplingFreshnessPolicy.canReuseBaseline(age: HistoryClock.seconds - $0, regularInterval: max(5, pollingInterval))
+        } ?? false
         for pid in allPids {
             guard let identity = ProcessIdentity.capture(for: pid),
-                  let metadata = metadata(for: pid, metadataByPid: metadataByPid) else {
+                  let metadata = metadata(for: identity, metadataByPid: metadataByPid) else {
                 continue
             }
-            let cpu = latestCPU[pid] ?? 0
-            let ram = latestMemory[pid] ?? 0
-            let disk = latestDisk[pid]
-            let network = latestNetwork[pid].flatMap { $0.identity == identity ? $0 : nil }
+            let localMatches = identity.matchesSample(start: sampledStarts[pid])
+            let cpu = localMatches ? latestCPU[pid] : nil
+            let ram = localMatches ? latestMemory[pid] : nil
+            let disk = localMatches ? latestDisk[pid] : nil
+            let network = latestNetwork[pid].flatMap { networkIsFresh && $0.identity == identity ? $0 : nil }
+            guard localMatches || network != nil else { continue }
             var available: AppResourceSnapshot.Metrics = []
-            if latestCPU[pid] != nil { available.insert(.cpu) }
-            if latestMemory[pid] != nil { available.insert(.memory) }
+            if cpu != nil { available.insert(.cpu) }
+            if ram != nil { available.insert(.memory) }
             if disk != nil { available.insert(.disk) }
-            if let sampledAt = latestNetworkSampleAt,
-               SamplingFreshnessPolicy.canReuseBaseline(
-                    age: ProcessInfo.processInfo.systemUptime - sampledAt,
-                    regularInterval: max(5, pollingInterval)
-               ) { available.insert(.network) }
+            if network != nil || (networkIsFresh && idleNetwork[pid] == identity) { available.insert(.network) }
 
             result.append(AppResourceSnapshot(
                 processName: metadata.displayName,
@@ -219,8 +229,8 @@ final class AppResourceMonitor: @unchecked Sendable {
                 pids: [pid],
                 bundleIdentifier: metadata.bundleIdentifier,
                 icon: metadata.icon,
-                cpuUsagePercent: cpu,
-                ramBytes: ram,
+                cpuUsagePercent: cpu ?? 0,
+                ramBytes: ram ?? 0,
                 diskReadBytesPerSecond: disk?.readBytesPerSecond ?? 0,
                 diskWriteBytesPerSecond: disk?.writeBytesPerSecond ?? 0,
                 downloadBytesPerSecond: network?.downloadBytesPerSecond ?? 0,
@@ -241,12 +251,12 @@ final class AppResourceMonitor: @unchecked Sendable {
 
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
-            guard pid > 0 else { continue }
+            guard let identity = ProcessIdentity.capture(for: pid), !app.isTerminated else { continue }
 
             metadataByPid[pid] = ProcessMetadata(
                 displayName: app.localizedName ?? "PID \(pid)",
                 bundleIdentifier: app.bundleIdentifier,
-                icon: app.icon
+                icon: app.icon, start: identity.startTimeMicroseconds
             )
         }
 
@@ -254,13 +264,14 @@ final class AppResourceMonitor: @unchecked Sendable {
     }
 
     private static func metadataIncludingDescendants(
-        of rootMetadata: [pid_t: ProcessMetadata]
+        of rootMetadata: [pid_t: ProcessMetadata], starts: inout [pid_t: UInt64]
     ) -> [pid_t: ProcessMetadata] {
-        guard !rootMetadata.isEmpty else { return [:] }
+        starts.removeAll(keepingCapacity: true)
 
-        let rootPids = Set(rootMetadata.keys)
-        let parentByPid = processParentMap()
-        var result = rootMetadata
+        let parentByPid = processParentMap(starts: &starts)
+        let roots = rootMetadata.filter { starts[$0.key] == $0.value.start && $0.value.start != nil }
+        let rootPids = Set(roots.keys)
+        var result = roots
 
         for pid in parentByPid.keys where !rootPids.contains(pid) {
             var cursor = pid
@@ -278,7 +289,7 @@ final class AppResourceMonitor: @unchecked Sendable {
 
             guard
                 let owningRoot,
-                let owner = rootMetadata[owningRoot],
+                let owner = roots[owningRoot],
                 let displayName = processName(for: pid) ?? executableName(for: pid)
             else {
                 continue
@@ -287,7 +298,7 @@ final class AppResourceMonitor: @unchecked Sendable {
             result[pid] = ProcessMetadata(
                 displayName: displayName,
                 bundleIdentifier: owner.bundleIdentifier,
-                icon: owner.icon,
+                icon: owner.icon, start: starts[pid],
                 owningAppName: owner.owningAppName ?? owner.displayName
             )
         }
@@ -295,7 +306,7 @@ final class AppResourceMonitor: @unchecked Sendable {
         return result
     }
 
-    private static func processParentMap() -> [pid_t: pid_t] {
+    private static func processParentMap(starts: inout [pid_t: UInt64]) -> [pid_t: pid_t] {
         let estimatedCount = max(proc_listallpids(nil, 0), 0)
         guard estimatedCount > 0 else { return [:] }
 
@@ -325,20 +336,22 @@ final class AppResourceMonitor: @unchecked Sendable {
                 )
             }
             guard readSize == expectedSize else { continue }
+            starts[pid] = UInt64(info.pbi_start_tvsec) * 1_000_000 + UInt64(info.pbi_start_tvusec)
             result[pid] = pid_t(info.pbi_ppid)
         }
         return result
     }
 
     private func metadata(
-        for pid: pid_t,
+        for identity: ProcessIdentity,
         metadataByPid: [pid_t: ProcessMetadata]
     ) -> ProcessMetadata? {
-        if let metadata = metadataByPid[pid] {
+        let pid = identity.pid
+        if let metadata = metadataByPid[pid], identity.matchesSample(start: metadata.start) {
             return metadata
         }
 
-        if let network = latestNetwork[pid], ProcessIdentity.capture(for: pid) == network.identity {
+        if let network = latestNetwork[pid], identity == network.identity {
             return ProcessMetadata(
                 displayName: network.processName,
                 bundleIdentifier: network.bundleIdentifier,
@@ -382,6 +395,7 @@ final class AppResourceMonitor: @unchecked Sendable {
         let displayName: String
         let bundleIdentifier: String?
         let icon: NSImage?
+        var start: UInt64? = nil
         var owningAppName: String? = nil
     }
 }

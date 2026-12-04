@@ -16,7 +16,7 @@ struct HistoryChart: View {
     var body: some View {
         let plot = HistoryPlot(points: points, end: end)
         Button {
-            if let peak = plot.peak ?? points.last { onSelect(peak) }
+            if let peak = plot.peak ?? points.last(where: { $0.time >= plot.start && $0.time <= end }) { onSelect(peak) }
         } label: {
             Canvas { context, size in
                 let fixedRange = metric == .cpu || metric == .memory
@@ -82,8 +82,10 @@ struct HistoryInspector: View {
     var body: some View {
         let metric = selection.metric
         let points = history.series[metric] ?? []
-        let end = Date()
+        let end = HistoryClock.now
         let time = selection.point.time
+        let selected = points.last { $0.time == time } ?? selection.point
+        let displayTime = selected.wallTime
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -104,7 +106,8 @@ struct HistoryInspector: View {
                         let target = end.addingTimeInterval(seconds - ResourceHistory.duration)
                         let plot = HistoryPlot(points: points, end: end)
                         let point = plot.pick(x: seconds, width: ResourceHistory.duration)
-                            ?? HistoryPoint(time: target, cadence: 1, reading: .unavailable)
+                            ?? HistoryPoint(time: target, cadence: 1, reading: .unavailable,
+                                            wallTime: Date().addingTimeInterval(target.timeIntervalSince(end)))
                         onSelect(HistorySelection(metric: metric, point: point))
                     }
                 ), in: 0...ResourceHistory.duration, step: 1) {
@@ -112,7 +115,7 @@ struct HistoryInspector: View {
                 }
                 .labelsHidden()
                 .accessibilityLabel("Sample time")
-                .accessibilityValue(time.formatted(date: .omitted, time: .standard))
+                .accessibilityValue(displayTime.formatted(date: .omitted, time: .standard))
                 HStack {
                     Text("−15 min")
                     Spacer()
@@ -120,9 +123,9 @@ struct HistoryInspector: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                if end.timeIntervalSince(time) <= ResourceHistory.duration {
+                if time <= end && end.timeIntervalSince(time) <= ResourceHistory.duration {
                     HStack {
-                        Text(time, format: .dateTime.hour().minute().second())
+                        Text(displayTime, format: .dateTime.hour().minute().second())
                             .font(.title3.weight(.semibold).monospacedDigit())
                         Spacer()
                         Button("Peak") {
@@ -138,7 +141,7 @@ struct HistoryInspector: View {
                         ForEach(MenuBarViewModel.TrayMetric.allCases) { item in
                             GridRow {
                                 Text(item.title)
-                                let reading = item == metric ? selection.point.reading : history.reading(for: item, at: time)
+                                let reading = item == metric ? selected.reading : history.reading(for: item, at: time)
                                 Text(Self.format(reading, metric: item))
                                     .monospacedDigit().fontWeight(item == metric ? .semibold : .regular)
                             }
@@ -174,7 +177,7 @@ struct HistoryInspector: View {
         guard metric != .cpuTemp && metric != .externalDisk else { return "Per-application measurements are unavailable for this resource." }
         guard let measurement = history.attribution(for: metric, at: time),
               let leader = measurement.leaders[metric] else { return "No application measurement for this interval." }
-        let label = measurement.interval.end.formatted(date: .omitted, time: .standard)
+        let label = measurement.wallEnd.formatted(date: .omitted, time: .standard)
         let duration = measurement.interval.duration.formatted(.number.precision(.fractionLength(1)))
         let value = metric == .memory
             ? ByteCountFormatter.string(fromByteCount: Int64(leader.value), countStyle: .memory)
@@ -182,7 +185,7 @@ struct HistoryInspector: View {
         let basis: String
         switch metric {
         case .cpu: basis = "100% = one core"
-        case .network: basis = "estimated traffic"
+        case .network: basis = leader.partial ? "estimated traffic for measured processes only" : "estimated traffic"
         case .disk: basis = "all disks"
         case .memory: basis = "memory footprint"
         default: basis = ""

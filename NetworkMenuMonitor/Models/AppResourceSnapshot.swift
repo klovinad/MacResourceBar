@@ -7,6 +7,10 @@ struct ProcessIdentity: Equatable {
     let startTimeMicroseconds: UInt64
     let executablePath: String?
 
+    func matchesSample(start: UInt64?) -> Bool {
+        start == startTimeMicroseconds
+    }
+
     static func capture(for pid: pid_t) -> ProcessIdentity? {
         guard pid > 1 else { return nil }
 
@@ -95,6 +99,10 @@ struct AppResourceSnapshot: Identifiable, Equatable {
             return processName
         }
         return processName
+    }
+
+    var hasPartialNetwork: Bool {
+        pid == nil && !availableMetrics.contains(.network) && networkBytesPerSecond > 0
     }
 
     var networkBytesPerSecond: Double {

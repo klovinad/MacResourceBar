@@ -174,6 +174,9 @@ struct AppSnapshotFilterState {
             let resolvedBundle = resolvedParent?.bundleIdentifier ?? snapshot.bundleIdentifier
             let key = "\(nameKey)|bundle:\(resolvedBundle ?? "unbundled")"
 
+            let measuredNetwork = snapshot.availableMetrics.contains(.network)
+            let download = measuredNetwork ? snapshot.downloadBytesPerSecond : 0
+            let upload = measuredNetwork ? snapshot.uploadBytesPerSecond : 0
             guard let current = grouped[key] else {
                 grouped[key] = AppResourceSnapshot(
                     processName: displayName,
@@ -185,8 +188,8 @@ struct AppSnapshotFilterState {
                     ramBytes: snapshot.ramBytes,
                     diskReadBytesPerSecond: snapshot.diskReadBytesPerSecond,
                     diskWriteBytesPerSecond: snapshot.diskWriteBytesPerSecond,
-                    downloadBytesPerSecond: snapshot.downloadBytesPerSecond,
-                    uploadBytesPerSecond: snapshot.uploadBytesPerSecond,
+                    downloadBytesPerSecond: download,
+                    uploadBytesPerSecond: upload,
                     isApproximation: snapshot.isApproximation,
                     childProcessCount: snapshot.childProcessCount,
                     processIdentities: snapshot.processIdentities,
@@ -205,8 +208,8 @@ struct AppSnapshotFilterState {
                 ramBytes: current.ramBytes + snapshot.ramBytes,
                 diskReadBytesPerSecond: current.diskReadBytesPerSecond + snapshot.diskReadBytesPerSecond,
                 diskWriteBytesPerSecond: current.diskWriteBytesPerSecond + snapshot.diskWriteBytesPerSecond,
-                downloadBytesPerSecond: current.downloadBytesPerSecond + snapshot.downloadBytesPerSecond,
-                uploadBytesPerSecond: current.uploadBytesPerSecond + snapshot.uploadBytesPerSecond,
+                downloadBytesPerSecond: current.downloadBytesPerSecond + download,
+                uploadBytesPerSecond: current.uploadBytesPerSecond + upload,
                 isApproximation: current.isApproximation || snapshot.isApproximation,
                 childProcessCount: current.childProcessCount + snapshot.childProcessCount,
                 processIdentities: current.processIdentities.merging(snapshot.processIdentities) { existing, _ in existing },

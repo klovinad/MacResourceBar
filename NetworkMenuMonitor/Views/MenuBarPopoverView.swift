@@ -540,7 +540,7 @@ struct MenuBarPopoverView: View {
         return VStack(spacing: 0) {
             trayMetricReorderable(row, metric: trayMetric, enabled: handlesReordering)
             HistoryChart(metric: trayMetric, points: viewModel.history.series[trayMetric] ?? [],
-                         end: Date(), color: color, selection: nil) { point in
+                         end: HistoryClock.now, color: color, selection: nil) { point in
                 inspection = HistorySelection(metric: trayMetric, point: point)
                 compactMetricsExpanded = false
             }
@@ -1530,7 +1530,15 @@ private struct AppResourceRow: View {
 
     @ViewBuilder
     private var networkCell: some View {
-        if !snapshot.availableMetrics.contains(.network) {
+        if snapshot.hasPartialNetwork {
+            Text("≥" + ByteRateFormatter.string(for: snapshot.networkBytesPerSecond))
+                .font(.caption.weight(.medium).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .help("Combined traffic for measured processes only")
+                .accessibilityLabel("Partial network estimate")
+                .accessibilityValue(ByteRateFormatter.string(for: snapshot.networkBytesPerSecond))
+        } else if !snapshot.availableMetrics.contains(.network) {
             Text("N/A")
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(Color.accessibleSecondaryText)

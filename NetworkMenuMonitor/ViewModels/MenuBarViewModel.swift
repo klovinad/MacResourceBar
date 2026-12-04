@@ -289,7 +289,7 @@ final class MenuBarViewModel: ObservableObject {
                     incoming: sample.uploadBytesPerSecond
                 )
                 self.history.record(.network, .measured(sample.downloadBytesPerSecond + sample.uploadBytesPerSecond),
-                                    at: sample.timestamp, cadence: self.systemCadence)
+                                    at: sample.timestamp, cadence: sample.cadence, wallTime: sample.wallTime)
                 self.networkTotalsLastUpdatedAt = sample.timestamp
                 self.networkTotalsStatusMessage = nil
                 self.networkSourceDescription = sample.sourceDescription
@@ -304,12 +304,13 @@ final class MenuBarViewModel: ObservableObject {
         }
 
         totalsMonitor.onStatusChange = { [weak self] status in
-            let time = Date()
+            let time = HistoryClock.now
+            let wallTime = Date()
             Task { @MainActor in
                 guard let self else { return }
                 self.networkTotalsStatusMessage = status?.rawValue
                 if let status {
-                    self.history.record(.network, status == .warmingUp ? .warmingUp : .unavailable, at: time, cadence: self.systemCadence)
+                    self.history.record(.network, status == .warmingUp ? .warmingUp : .unavailable, at: time, cadence: self.systemCadence, wallTime: wallTime)
                     self.totalDownloadBytesPerSecond = 0
                     self.totalUploadBytesPerSecond = 0
                     self.networkTotalsLastUpdatedAt = nil
@@ -319,25 +320,15 @@ final class MenuBarViewModel: ObservableObject {
         }
 
         appResourceMonitor.onUpdate = { [weak self] update in
-            guard let self else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.perAppMonitoringVisible else { return }
-                self.appSnapshotsRevision &+= 1
-                self.appSnapshots = update.snapshots
-                self.appSnapshotsAreFresh = true
-                if let interval = update.interval, let opened = self.history.openedAt, interval.start >= opened {
-                    let groups = self.showHelperProcesses ? self.appSnapshotFilterState.groupedSnapshots() : self.appTableSnapshots
-                    let leaders = AppMeasurement.leaders(in: groups, networkOnly: update.networkOnly)
-                    self.history.recordApps(AppMeasurement(interval: interval, leaders: leaders),
-                                            metrics: update.networkOnly ? [.network] : [.cpu, .memory, .disk])
-                }
+                self?.receive(update)
             }
         }
 
-        appResourceMonitor.onStatusChange = { [weak self] message in
-            guard let self else { return }
+        appResourceMonitor.onStatusChange = { [weak self] sessionID, message in
             Task { @MainActor [weak self] in
-                self?.perAppStatusMessage = message
+                guard let self, self.history.activeSessionID == sessionID else { return }
+                self.perAppStatusMessage = message
             }
         }
 
@@ -378,6 +369,23 @@ final class MenuBarViewModel: ObservableObject {
             systemMetricsMonitor.start()
             applyRefreshMode()
         }
+    }
+
+    private func receive(_ update: AppResourceMonitor.Update) {
+        let current = history.activeSessionID == update.sessionID
+        if current {
+            appSnapshotsRevision &+= 1
+            appSnapshots = update.snapshots
+            appSnapshotsAreFresh = true
+        }
+        guard let interval = update.interval else { return }
+        let groups = current && !showHelperProcesses
+            ? appTableSnapshots
+            : filterState(for: update.snapshots).groupedSnapshots()
+        let leaders = AppMeasurement.leaders(in: groups, networkOnly: update.networkOnly)
+        history.recordApps(AppMeasurement(interval: interval, leaders: leaders, wallEnd: update.wallEnd),
+                           metrics: update.networkOnly ? [.network] : [.cpu, .memory, .disk],
+                           sessionID: update.sessionID)
     }
 
     var filteredAppSnapshots: [AppResourceSnapshot] {
@@ -543,8 +551,12 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private var appSnapshotFilterState: AppSnapshotFilterState {
+        filterState(for: appSnapshots)
+    }
+
+    private func filterState(for snapshots: [AppResourceSnapshot]) -> AppSnapshotFilterState {
         AppSnapshotFilterState(
-            snapshots: appSnapshots,
+            snapshots: snapshots,
             searchText: appSearchText,
             resourceFilter: appResourceFilter,
             threshold: appDisplayThresholdBytesPerSecond,
@@ -721,7 +733,7 @@ final class MenuBarViewModel: ObservableObject {
 
     var systemMetricsFreshnessText: String {
         guard let systemMetricsLastUpdatedAt else { return "Waiting for system metrics" }
-        let age = max(Int(Date().timeIntervalSince(systemMetricsLastUpdatedAt).rounded()), 0)
+        let age = max(Int(HistoryClock.now.timeIntervalSince(systemMetricsLastUpdatedAt).rounded()), 0)
         return age <= 1 ? "Updated now" : "Updated \(age) seconds ago"
     }
 
@@ -730,7 +742,7 @@ final class MenuBarViewModel: ObservableObject {
             return networkTotalsStatusMessage
         }
         guard let networkTotalsLastUpdatedAt else { return "Waiting for network traffic" }
-        let age = max(Int(Date().timeIntervalSince(networkTotalsLastUpdatedAt).rounded()), 0)
+        let age = max(Int(HistoryClock.now.timeIntervalSince(networkTotalsLastUpdatedAt).rounded()), 0)
         let freshness = age <= 1 ? "updated now" : "updated \(age) seconds ago"
         return "\(networkSourceDescription), \(freshness)"
     }
@@ -746,12 +758,11 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     var formattedExternalDiskActivity: String {
-        guard externalDiskActivities.contains(where: \.activityIsAvailable) else {
+        guard !externalDiskActivities.isEmpty, externalDiskActivities.allSatisfy(\.activityIsAvailable) else {
             return "N/A"
         }
         return ByteRateFormatter.cardRate(
             for: externalDiskActivities.reduce(0.0) { result, disk in
-                guard disk.activityIsAvailable else { return result }
                 return result + disk.readBytesPerSecond + disk.writeBytesPerSecond
             }
         )
@@ -842,12 +853,12 @@ final class MenuBarViewModel: ObservableObject {
 
     func setPopoverVisible(_ visible: Bool) {
         guard perAppMonitoringVisible != visible else { return }
-        history.setAppsOpen(visible, at: Date())
+        history.setAppsOpen(visible, at: HistoryClock.now)
         perAppMonitoringVisible = visible
         appSnapshotsAreFresh = false
 
-        if visible {
-            appResourceMonitor.start()
+        if let sessionID = history.activeSessionID {
+            appResourceMonitor.start(sessionID: sessionID)
         } else {
             appResourceMonitor.stop()
         }
@@ -1592,9 +1603,6 @@ final class MenuBarViewModel: ObservableObject {
         appResourceMonitor.setPollingInterval(
             highRefreshEnabled ? RefreshProfile.highAppInterval : RefreshProfile.lowAppInterval
         )
-        if perAppMonitoringVisible {
-            appResourceMonitor.start()
-        }
         updateSystemCollectionOptions()
     }
 
@@ -1654,15 +1662,16 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     func recordHistory(_ sample: SystemMetricsSample) {
+        let sampleCadence = sample.cadence ?? systemCadence
         func record(_ metric: TrayMetric, _ value: Double?, warming: Bool = false, cadence: TimeInterval? = nil) {
             history.record(metric, value.map(HistoryReading.measured) ?? (warming ? .warmingUp : .unavailable),
-                           at: sample.timestamp, cadence: cadence ?? systemCadence)
+                           at: sample.timestamp, cadence: cadence ?? sampleCadence, wallTime: sample.wallTime)
         }
         record(.cpu, sample.cpuUsagePercent, warming: sample.cpuIsWarmingUp)
         record(.memory, sample.memoryUsagePercent)
         record(.disk, sample.diskActivityMBPerSecond.map { $0 * 1024 * 1024 }, warming: sample.diskIsWarmingUp)
         if sample.temperatureWasPolled || sample.cpuTemperatureCelsius == nil {
-            record(.cpuTemp, sample.cpuTemperatureCelsius, cadence: max(5, systemCadence))
+            record(.cpuTemp, sample.cpuTemperatureCelsius, cadence: max(5, sampleCadence))
         }
         if let activities = sample.externalActivities {
             applyExternalDiskSample(activities)

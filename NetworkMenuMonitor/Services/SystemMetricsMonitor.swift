@@ -27,6 +27,8 @@ struct SystemMetricsSample: Sendable {
         case critical
     }
 
+    var wallTime = Date()
+    var cadence: TimeInterval? = nil
     let timestamp: Date
     let cpuUsagePercent: Double?
     let memoryUsagePercent: Double?
@@ -69,11 +71,21 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         static let all: CollectionOptions = [.cpu, .memory, .disk, .temperature, .externalDisks]
     }
 
-    private struct DiskCounters {
+    struct DiskCounters {
         let registryID: UInt64
         let readBytes: UInt64
         let writeBytes: UInt64
         let timestamp: CFAbsoluteTime
+
+        func rates(since previous: Self?, maximumAge: TimeInterval) -> (read: Double, write: Double)? {
+            guard let previous, previous.registryID == registryID else { return nil }
+            let elapsed = timestamp - previous.timestamp
+            guard let read = CounterRatePolicy.rate(current: readBytes, previous: previous.readBytes,
+                                                   elapsed: elapsed, maximumAge: maximumAge),
+                  let write = CounterRatePolicy.rate(current: writeBytes, previous: previous.writeBytes,
+                                                    elapsed: elapsed, maximumAge: maximumAge) else { return nil }
+            return (read, write)
+        }
     }
 
     private enum CPUState {
@@ -88,6 +100,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.SystemMetricsMonitor", qos: .utility)
     private var timer: DispatchSourceTimer?
+    private var lastPoll: TimeInterval?
     private var previousCPUInfo: processor_info_array_t?
     private var previousCPUInfoCount: mach_msg_type_number_t = 0
     private var diskNames: [String] = []
@@ -248,7 +261,13 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     private func poll() {
         guard !collectionOptions.isEmpty else { return }
 
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = HistoryClock.seconds
+        if let lastPoll, !SamplingFreshnessPolicy.canReuseBaseline(age: now - lastPoll, regularInterval: pollingInterval) {
+            resetCPUBaseline()
+            previousDiskCounters.removeAll()
+            previousExternalDiskCounters.removeAll()
+        }
+        lastPoll = now
         let needsDiskInventory = collectionOptions.contains(.disk)
             || collectionOptions.contains(.externalDisks)
         if needsDiskInventory,
@@ -272,7 +291,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         let cpu = collectionOptions.contains(.cpu) ? readCPUUsage() : nil
         let disk = collectionOptions.contains(.disk) ? readDiskActivity() : nil
         let sample = SystemMetricsSample(
-            timestamp: Date(),
+            cadence: pollingInterval, timestamp: HistoryClock.now,
             cpuUsagePercent: cpu,
             memoryUsagePercent: memory?.usagePercent,
             compressedMemoryBytes: memory?.compressedBytes,
@@ -319,6 +338,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         )
 
         guard result == KERN_SUCCESS, let cpuInfo else {
+            resetCPUBaseline()
             return nil
         }
 
@@ -426,27 +446,23 @@ final class SystemMetricsMonitor: @unchecked Sendable {
 
     private func readDiskActivity() -> Double? {
         guard !internalDiskNames.isEmpty else { return nil }
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = HistoryClock.seconds
         var currentCounters: [String: DiskCounters] = [:]
         var totalBytesPerSecond = 0.0
-        var hasDelta = false
+        var measuredDisks = 0
 
         for diskName in internalDiskNames {
             guard let counters = diskCounters(for: diskName, timestamp: now) else { continue }
             currentCounters[diskName] = counters
 
-            guard let previous = previousDiskCounters[diskName], previous.registryID == counters.registryID else { continue }
-            let elapsed = counters.timestamp - previous.timestamp
-            guard elapsed > 0 else { continue }
-
-            guard counters.readBytes >= previous.readBytes, counters.writeBytes >= previous.writeBytes else { continue }
-            totalBytesPerSecond += (Double(counters.readBytes - previous.readBytes)
-                + Double(counters.writeBytes - previous.writeBytes)) / elapsed
-            hasDelta = true
+            guard let rates = counters.rates(since: previousDiskCounters[diskName],
+                                             maximumAge: max(8, pollingInterval * 1.5)) else { continue }
+            totalBytesPerSecond += rates.read + rates.write
+            measuredDisks += 1
         }
 
         previousDiskCounters = currentCounters
-        return hasDelta ? totalBytesPerSecond / (1024 * 1024) : nil
+        return measuredDisks == internalDiskNames.count ? totalBytesPerSecond / (1024 * 1024) : nil
     }
 
     private func detectExternalDisks(among names: [String], entries: [[String: Any]]) -> [String: ExternalDiskInfo] {
@@ -507,7 +523,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     private func readExternalDiskActivities() -> [ExternalDiskActivity] {
         guard !cachedExternalDiskInfo.isEmpty else { return [] }
 
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = HistoryClock.seconds
         var freshCounters: [String: DiskCounters] = [:]
         var activities: [ExternalDiskActivity] = []
 
@@ -515,35 +531,15 @@ final class SystemMetricsMonitor: @unchecked Sendable {
             let counters = diskCounters(for: bsdName, timestamp: now)
             freshCounters[bsdName] = counters
 
-            let readRate: Double
-            let writeRate: Double
-            let activityIsAvailable: Bool
-            if let counters, let prev = previousExternalDiskCounters[bsdName], prev.registryID == counters.registryID {
-                let elapsed = counters.timestamp - prev.timestamp
-                if elapsed > 0,
-                   counters.readBytes >= prev.readBytes,
-                   counters.writeBytes >= prev.writeBytes {
-                    readRate = Double(counters.readBytes - prev.readBytes) / elapsed
-                    writeRate = Double(counters.writeBytes - prev.writeBytes) / elapsed
-                    activityIsAvailable = true
-                } else {
-                    readRate = 0
-                    writeRate = 0
-                    activityIsAvailable = false
-                }
-            } else {
-                readRate = 0
-                writeRate = 0
-                activityIsAvailable = false
-            }
-
+            let rates = counters?.rates(since: previousExternalDiskCounters[bsdName],
+                                        maximumAge: max(8, pollingInterval * 1.5))
             activities.append(ExternalDiskActivity(
                 bsdName: bsdName,
                 persistentID: info.persistentID,
                 displayName: info.displayName,
-                readBytesPerSecond: readRate,
-                writeBytesPerSecond: writeRate,
-                activityIsAvailable: activityIsAvailable,
+                readBytesPerSecond: rates?.read ?? 0,
+                writeBytesPerSecond: rates?.write ?? 0,
+                activityIsAvailable: rates != nil,
                 isMemoryCard: info.isMemoryCard,
                 capacityBytes: info.capacityBytes,
                 availableBytes: info.availableBytes,

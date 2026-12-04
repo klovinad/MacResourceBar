@@ -102,4 +102,32 @@ final class NetworkSamplingTests: XCTestCase {
         wait(for: [reported], timeout: 4)
         monitor.stop()
     }
+
+    func testMalformedFrameRequiresTwoNewSnapshotsBeforePublishing() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("sampler")
+        let counter = directory.appendingPathComponent("count")
+        let script = """
+        #!/bin/sh
+        cd "$(dirname "$0")" || exit 1
+        n=0
+        if test -f count; then read n < count; fi
+        n=$((n+1))
+        echo "$n" > count
+        if test "$n" = 2; then echo invalid; else echo ',bytes_in,bytes_out,'; fi
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let published = expectation(description: "First valid interval after restart")
+        let monitor = NetworkProcessMonitor(executableURL: executable)
+        defer { monitor.stop() }
+        monitor.onUpdate = { _, _, _, _ in
+            XCTAssertEqual(try? String(contentsOf: counter, encoding: .utf8), "4\n")
+            published.fulfill()
+        }
+        monitor.start()
+        wait(for: [published], timeout: 15)
+    }
 }

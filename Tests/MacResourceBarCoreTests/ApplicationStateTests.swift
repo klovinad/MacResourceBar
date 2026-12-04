@@ -66,6 +66,26 @@ final class ApplicationStateTests: XCTestCase {
         XCTAssertEqual(group?.availableMetrics, [.memory, .network])
     }
 
+    func testPartialTrafficKeepsMeasuredBytesAndNeverInventsAnIdleLeader() throws {
+        let missing = snapshot(name: "Child", pid: 43, bundle: "test.app", network: 999,
+                               owner: "Editor", available: [.memory])
+        for rate in [0.0, 250.0] {
+            let app = snapshot(name: "Editor", pid: 42, bundle: "test.app", network: rate)
+            let state = AppSnapshotFilterState(snapshots: [app, missing], searchText: "", resourceFilter: .all,
+                threshold: 0, sortOrder: .name, customOrder: [], activeOnly: false, showHelperProcesses: false)
+            let group = try XCTUnwrap(state.groupedSnapshots().first)
+            XCTAssertEqual(group.networkBytesPerSecond, rate)
+            XCTAssertFalse(group.availableMetrics.contains(.network))
+            let leader = AppMeasurement.leaders(in: [group], networkOnly: true)[.network]
+            if rate == 0 {
+                XCTAssertNil(leader)
+            } else {
+                XCTAssertEqual(leader?.value, rate)
+                XCTAssertEqual(leader?.partial, true)
+            }
+        }
+    }
+
     @MainActor
     func testSettingsPersistAcrossModelReloadWithIsolatedDefaults() throws {
         let suite = "MacResourceBar.tests.\(UUID().uuidString)"

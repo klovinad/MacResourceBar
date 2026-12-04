@@ -22,7 +22,7 @@ final class DiskProcessMonitor {
 
     init(
         readUsage: @escaping (pid_t) -> DiskUsage? = DiskProcessMonitor.readUsage,
-        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping () -> TimeInterval = { HistoryClock.seconds }
     ) {
         self.readUsage = readUsage
         self.clock = clock
