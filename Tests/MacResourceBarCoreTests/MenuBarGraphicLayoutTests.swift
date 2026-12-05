@@ -119,8 +119,12 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 XCTAssertEqual(text, (short ? "1" : "1.0") + suffix)
                 scale *= 1024
             }
-            XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 1024 * scale, shortUnits: short),
-                           short ? "1024+T" : "1024+TB/s")
+            let cap = 1023.95 * scale
+            XCTAssertFalse(ByteRateFormatter.twoLineMenuRate(for: cap.nextDown, shortUnits: short).contains("+"))
+            for value in [cap, cap.nextUp, 1024 * scale] {
+                XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: value, shortUnits: short),
+                               short ? "1024+T" : "1024+TB/s")
+            }
         }
     }
 
