@@ -47,7 +47,10 @@ if [[ "$RELEASE_MODE" == "public" && ( -z "$DEVELOPER_ID_APPLICATION" || "$DEVEL
 fi
 
 if [[ "$RELEASE_MODE" == "public" && ${#NOTARY_ARGS[@]} -eq 0 ]]; then
-  echo "Public packaging requires notarization credentials; see RELEASE.md" >&2
+  echo "Public packaging requires notarization credentials. Set one complete group:" >&2
+  echo "  NOTARYTOOL_PROFILE" >&2
+  echo "  APP_STORE_CONNECT_KEY_FILE, APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID" >&2
+  echo "  APPLE_ID, APPLE_TEAM_ID, APPLE_APP_SPECIFIC_PASSWORD" >&2
   exit 2
 fi
 

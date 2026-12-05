@@ -21,5 +21,20 @@ reject() {
 reject DEVELOPER_ID_APPLICATION
 reject DEVELOPER_ID_APPLICATION DEVELOPER_ID_APPLICATION=- NOTARYTOOL_PROFILE=fixture
 reject 'notarization credentials' DEVELOPER_ID_APPLICATION='Developer ID Application: Fixture' APP_STORE_CONNECT_KEY_ID=partial
+reject APPLE_APP_SPECIFIC_PASSWORD DEVELOPER_ID_APPLICATION='Developer ID Application: Fixture' APPLE_ID=fixture APPLE_TEAM_ID=fixture
+reject APP_STORE_CONNECT_ISSUER_ID DEVELOPER_ID_APPLICATION='Developer ID Application: Fixture' APP_STORE_CONNECT_KEY_FILE=fixture APP_STORE_CONNECT_KEY_ID=fixture
 reject 'Application identity' DEVELOPER_ID_APPLICATION=invalid NOTARYTOOL_PROFILE=fixture
 reject RELEASE_MODE RELEASE_MODE=unknown
+
+# Each supported credential group must reach the stubbed test runner.
+accept_credentials() {
+  local status=0
+  env -i PATH="$scratch:/usr/bin:/bin" RELEASE_MODE=public \
+    DEVELOPER_ID_APPLICATION='Developer ID Application: Fixture' \
+    BUILD_DIR="$scratch/build" RELEASE_DIR="$scratch/release" "$@" \
+    /bin/bash script/package_dmg.sh || status=$?
+  [[ "$status" == 99 && ! -e "$scratch/release" ]]
+}
+accept_credentials NOTARYTOOL_PROFILE=fixture
+accept_credentials APP_STORE_CONNECT_KEY_FILE=fixture APP_STORE_CONNECT_KEY_ID=fixture APP_STORE_CONNECT_ISSUER_ID=fixture
+accept_credentials APPLE_ID=fixture APPLE_TEAM_ID=fixture APPLE_APP_SPECIFIC_PASSWORD=fixture

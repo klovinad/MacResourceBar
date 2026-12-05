@@ -106,6 +106,24 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         }
     }
 
+    func testBothTrayFormatsDistinguishMissingFromIdleAcrossUnitBoundaries() {
+        for short in [false, true] {
+            for missing in [Double.nan, .infinity, -.infinity] {
+                XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: missing, shortUnits: short), "N/A")
+            }
+            XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 0, shortUnits: short), short ? "0B" : "0.0B/s")
+            let suffixes = short ? ["K", "M", "G", "T"] : ["KB/s", "MB/s", "GB/s", "TB/s"]
+            var scale = 1.0
+            for suffix in suffixes {
+                let text = ByteRateFormatter.twoLineMenuRate(for: 1023.96 * scale, shortUnits: short)
+                XCTAssertEqual(text, (short ? "1" : "1.0") + suffix)
+                scale *= 1024
+            }
+            XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 1024 * scale, shortUnits: short),
+                           short ? "1024+T" : "1024+TB/s")
+        }
+    }
+
     func testShortRatesPreserveTenthsAndPromoteRoundedUnits() {
         let mb: Double = 1024 * 1024
         let examples: [(Double, String)] = [(0.0, "0B"), (-1, "0B"), (67.9 * mb, "67.9M"),
