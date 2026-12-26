@@ -413,7 +413,7 @@ struct MenuBarPopoverView: View {
         let isHovered = hoveredTrayMetric == trayMetric
         let isFocused = focusedTrayMetric == trayMetric
 
-        let row = Button {
+        let button = Button {
             viewModel.toggleTrayMetric(trayMetric)
         } label: {
             HStack(alignment: .center, spacing: 0) {
@@ -495,7 +495,7 @@ struct MenuBarPopoverView: View {
                     .allowsHitTesting(false)
             }
         }
-        .help(
+        let row = button.help(
             isRequired
                 ? "At least one metric must remain shown. Drag or use the menu to reorder."
                 : "Show or hide \(trayMetric.title). Drag or use the menu to reorder."
@@ -520,7 +520,7 @@ struct MenuBarPopoverView: View {
                 }
             }
         }
-        .onMoveCommand { direction in
+        .onMoveCommand { (direction: MoveCommandDirection) in
             switch direction {
             case .up:
                 moveTrayMetric(trayMetric, direction: -1)

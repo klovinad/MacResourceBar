@@ -3,8 +3,13 @@ import Combine
 import OSLog
 import SwiftUI
 
+private final class ResourcePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func performClose(_ sender: Any?) { close() }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private enum Constants {
         static let popoverSizeExpanded = NSSize(width: 860, height: 620)
         static let popoverSizeCompact = NSSize(width: 860, height: 620)
@@ -23,7 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     let viewModel = MenuBarViewModel()
     private lazy var popoverUpdates = PopoverUpdateRelay(viewModel: viewModel)
     private let responsivenessLog = Logger(subsystem: "com.klovinad.MacResourceBar", category: "Responsiveness")
-    private let popover = NSPopover()
+    private var panel: ResourcePanel?
+    private var panelVisible: Bool { panel?.isVisible == true }
     private var pendingPanelRelease: DispatchWorkItem?
     private let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
@@ -45,15 +51,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var popoverDismissEventMonitor: Any?
     private var globalPopoverDismissEventMonitor: Any?
     private var settingsWindow: NSWindow?
-    private var pinnedPopoverMinX: CGFloat?
-    private var pinnedPopoverTopY: CGFloat?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        configurePopover()
         bindViewModel()
         observeSettingsRequests()
         ensureStatusItem()
@@ -104,34 +107,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         false
     }
 
-    private func configurePopover() {
-        // Native drag sessions are one of the interactions for which AppKit's
-        // transient-popover closing behavior is intentionally unspecified.
-        // Own dismissal so a metric can be dropped before the popover closes.
-        popover.behavior = .applicationDefined
-        // The panel should feel immediate and stable; the previous popover
-        // animation visibly lagged behind rapid menu-bar updates.
-        popover.animates = false
-        popover.delegate = self
-        popover.contentSize = Constants.popoverSizeExpanded
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        responsivenessLog.info("Popover closed")
+    private func panelDidClose() {
+        responsivenessLog.info("Panel closed")
         removePopoverDismissEventMonitor()
-        pinnedPopoverMinX = nil
-        pinnedPopoverTopY = nil
         viewModel.setPopoverVisible(false)
         popoverUpdates.pause()
         // Keep rapid reopenings warm, then release the hidden SwiftUI graph.
         // The model owns history, filters and the last process snapshot.
         pendingPanelRelease?.cancel()
         let release = DispatchWorkItem { [weak self] in
-            guard let self, !self.popover.isShown else { return }
-            self.popover.contentViewController = nil
+            guard let self, !self.panelVisible else { return }
+            self.panel?.contentViewController = nil
+            self.panel = nil
             self.pendingPanelRelease = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, !self.popover.isShown else { return }
+                guard let self, !self.panelVisible else { return }
                 // Return free pages after AppKit finishes tearing down the window.
                 DispatchQueue.global(qos: .utility).async {
                     malloc_zone_pressure_relief(nil, 0)
@@ -260,10 +250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popoverDismissEventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseUp, .rightMouseUp, .otherMouseUp, .keyDown]
         ) { [weak self] event in
-            guard let self, self.popover.isShown else { return event }
+            guard let self, self.panelVisible else { return event }
 
             if event.type == .keyDown, event.keyCode == 53 {
-                self.popover.performClose(nil)
+                self.panel?.close()
                 return nil
             }
 
@@ -271,13 +261,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 || event.type == .rightMouseUp
                 || event.type == .otherMouseUp
             {
-                let popoverWindow = self.popover.contentViewController?.view.window
+                let popoverWindow = self.panel
                 let statusItemWindow = self.statusItem?.button?.window
                 if let eventWindow = event.window,
                    eventWindow !== popoverWindow,
                    eventWindow !== statusItemWindow
                 {
-                    self.popover.performClose(nil)
+                    self.panel?.close()
                 }
             }
             return event
@@ -288,10 +278,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         ) { [weak self] event in
             let screenPoint = event.locationInWindow
             Task { @MainActor [weak self] in
-                guard let self, self.popover.isShown else { return }
+                guard let self, self.panelVisible else { return }
                 guard !self.screenPointHitsStatusItemButton(screenPoint) else { return }
                 guard !self.screenPointHitsPopover(screenPoint) else { return }
-                self.popover.performClose(nil)
+                self.panel?.close()
             }
         }
     }
@@ -327,7 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func screenPointHitsPopover(_ screenPoint: NSPoint) -> Bool {
-        guard let window = popover.contentViewController?.view.window else {
+        guard let window = panel else {
             return false
         }
         return window.frame.contains(screenPoint)
@@ -360,8 +350,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func togglePopoverFromStatusItem() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if panelVisible {
+            panel?.close()
         } else {
             showPopover()
         }
@@ -383,16 +373,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func showStatusMenuFromStatusItem() {
         guard let button = statusItem?.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
+        if panelVisible {
+            panel?.close()
         }
         updateStatusMenu()
         statusMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 2), in: button)
     }
 
     private func showStatusMenu(for event: NSEvent, in button: NSStatusBarButton) {
-        if popover.isShown {
-            popover.performClose(nil)
+        if panelVisible {
+            panel?.close()
         }
         updateStatusMenu()
         NSMenu.popUpContextMenu(statusMenu, with: event, for: button)
@@ -400,8 +390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     @objc
     private func togglePopoverFromMenu(_ sender: AnyObject?) {
-        if popover.isShown {
-            popover.performClose(sender)
+        if panelVisible {
+            panel?.close()
         } else {
             showPopover()
         }
@@ -441,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func updateStatusMenu() {
         statusMenu.item(at: 0)?.state = viewModel.launchAtLoginEnabled ? .on : .off
         statusMenu.item(at: 1)?.state = viewModel.highRefreshEnabled ? .on : .off
-        statusMenu.item(at: 3)?.title = popover.isShown ? "Hide Popover" : "Show Popover"
+        statusMenu.item(at: 3)?.title = panelVisible ? "Hide Popover" : "Show Popover"
     }
 
     private func observeSettingsRequests() {
@@ -457,8 +447,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func showSettingsWindow() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if panelVisible {
+            panel?.close()
         }
 
         if let settingsWindow {
@@ -484,6 +474,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? ResourcePanel, closing === panel {
+            closing.orderOut(nil)
+            panelDidClose()
+            return
+        }
         guard let window = notification.object as? NSWindow, window === settingsWindow else { return }
         viewModel.setSettingsVisible(false)
         settingsWindow?.contentViewController = nil
@@ -501,35 +496,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func showPopover() {
-        guard !popover.isShown else { return }
+        guard !panelVisible else { return }
         let started = ProcessInfo.processInfo.systemUptime
-        let reused = popover.contentViewController != nil
+        let reused = panel?.contentViewController != nil
         defer {
             let milliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
             responsivenessLog.info("Popover layout: \(milliseconds, privacy: .public) ms; reused: \(reused, privacy: .public)")
         }
         ensureStatusItem()
-        guard let button = statusItem?.button else { return }
+        guard let button = statusItem?.button, let anchor = button.window else { return }
 
         pendingPanelRelease?.cancel()
         pendingPanelRelease = nil
         popoverUpdates.resume()
-        attachPopoverContentIfNeeded()
-        updatePopoverSize()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let window = panel ?? makePanel()
+        panel = window
+        let buttonFrame = anchor.convertToScreen(button.convert(button.bounds, to: nil))
+        let size = panelSize()
+        let frame = NSRect(x: (buttonFrame.midX - size.width / 2).rounded(),
+                           y: buttonFrame.minY - size.height - Constants.popoverScreenMargin,
+                           width: size.width, height: size.height)
+        let origin = clampedPopoverOrigin(for: frame, on: anchor.screen)
+        window.setFrame(NSRect(origin: origin, size: size), display: false)
+        window.makeKeyAndOrderFront(nil)
         installPopoverDismissEventMonitor()
-        if let window = popover.contentViewController?.view.window {
-            let origin = clampedPopoverOrigin(
-                for: window.frame,
-                on: screenForPopover(window: window)
-            )
-            window.setFrameOrigin(origin)
-            pinnedPopoverMinX = origin.x
-            pinnedPopoverTopY = origin.y + window.frame.height
-        } else {
-            pinnedPopoverMinX = nil
-            pinnedPopoverTopY = nil
-        }
         NSApp.activate(ignoringOtherApps: true)
         viewModel.setPopoverVisible(true)
         // A selected status item is drawn on the system highlight pill. Use
@@ -542,18 +532,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
-    private func attachPopoverContentIfNeeded() {
-        guard popover.contentViewController == nil else { return }
-        popover.contentViewController = NSHostingController(
+    private func makePanel() -> ResourcePanel {
+        let window = ResourcePanel(contentRect: NSRect(origin: .zero, size: Constants.popoverSizeExpanded),
+                                   styleMask: [.borderless], backing: .buffered, defer: true)
+        window.delegate = self
+        window.title = "MacResourceBar"
+        window.isReleasedWhenClosed = false
+        // Explicit dismissal on mouse-up lets native drag sessions finish first.
+        window.hidesOnDeactivate = false
+        window.level = .popUpMenu
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        window.animationBehavior = .none
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+        let controller = NSHostingController(
             rootView: MenuBarPopoverView(viewModel: viewModel, updates: popoverUpdates)
         )
+        controller.view.wantsLayer = true
+        controller.view.layer?.cornerRadius = 16
+        controller.view.layer?.masksToBounds = true
+        window.contentViewController = controller
+        return window
     }
 
-    private func updatePopoverSize() {
+    private func panelSize() -> NSSize {
         let screenFrame = screenForPopover(window: nil)?.visibleFrame ?? NSScreen.main?.visibleFrame
         let maxWidth = (screenFrame?.width ?? Constants.popoverSizeCompact.width) - (Constants.popoverScreenMargin * 2)
         let maxHeight = (screenFrame?.height ?? Constants.popoverSizeCompact.height) - (Constants.popoverScreenMargin * 2)
-        popover.contentSize = NSSize(
+        return NSSize(
             width: min(
                 maxWidth,
                 max(Constants.minimumPopoverWidth, min(Constants.popoverSizeCompact.width, maxWidth))
@@ -578,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         let preferredStyle = viewModel.menuBarLabelStyle
         let basePresentation = statusItemPresentation(preferredStyle: preferredStyle)
-        let usesSelectedForeground = popover.isShown
+        let usesSelectedForeground = panelVisible
         let presentation: StatusItemPresentation
         if usesSelectedForeground, basePresentation.graphicImage == nil {
             let title = NSMutableAttributedString(attributedString: basePresentation.title)
@@ -600,7 +607,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // Mini can keep the same characters while its tab stops change after a
         // disk is connected, renamed, or reordered.
         let titleKey = "\(usesSelectedForeground)|\(presentation.effectiveStyle.rawValue)|\(presentation.length)|\(presentation.title.hash)|\(presentation.title.string)"
-        var lengthChanged = false
 
         if renderedStatusItemKey != titleKey {
             button.attributedTitle = presentation.title
@@ -610,7 +616,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if appliedStatusItemLength.map({ abs($0 - presentation.length) > 0.5 }) ?? true {
             item.length = presentation.length
             appliedStatusItemLength = presentation.length
-            lengthChanged = true
         }
 
         // Use the native image-only button. A custom status-item subview
@@ -639,12 +644,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if renderedStatusItemToolTip != toolTip {
             button.toolTip = toolTip
             renderedStatusItemToolTip = toolTip
-        }
-
-        guard popover.isShown, lengthChanged || force else { return }
-        pinPopoverPositionIfNeeded()
-        DispatchQueue.main.async { [weak self] in
-            self?.pinPopoverPositionIfNeeded()
         }
     }
 
@@ -783,25 +782,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             length: min(Constants.minimumStatusItemLength, maximumLength),
             hiddenCount: slots.count
         )
-    }
-
-    private func pinPopoverPositionIfNeeded() {
-        guard popover.isShown else { return }
-        guard let targetMinX = pinnedPopoverMinX, let targetTopY = pinnedPopoverTopY else { return }
-        guard let window = popover.contentViewController?.view.window else { return }
-
-        let requestedOrigin = NSPoint(
-            x: targetMinX,
-            y: targetTopY - window.frame.height
-        )
-        let requestedFrame = NSRect(origin: requestedOrigin, size: window.frame.size)
-        let targetOrigin = clampedPopoverOrigin(
-            for: requestedFrame,
-            on: screenForPopover(window: window)
-        )
-        if window.frame.origin != targetOrigin {
-            window.setFrameOrigin(targetOrigin)
-        }
     }
 
     private func statusItemTitle(
