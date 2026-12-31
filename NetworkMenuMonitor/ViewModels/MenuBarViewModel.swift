@@ -96,7 +96,7 @@ final class MenuBarViewModel: ObservableObject {
             switch self {
             case .twoLines: "Two lines"
             case .twoLinesCompact: "Two lines compact"
-            case .twoLinesIcons: "Two lines icons"
+            case .twoLinesIcons: "Labels above values"
             case .icons: "Icons"
             case .full: "Full"
             case .compact: "Compact"
@@ -108,7 +108,7 @@ final class MenuBarViewModel: ObservableObject {
             switch self {
             case .twoLines: "Two rows in each column. Network download and upload stay together."
             case .twoLinesCompact: "Two rows with short units and closer columns. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
-            case .twoLinesIcons: "Two rows with icons after the values and short units. Disk names and network arrows stay visible. B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second."
+            case .twoLinesIcons: "Each reading sits below its label. Mac is the internal drive. Network arrows show download and upload. B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second."
             case .icons: "One row with larger values followed by resource icons."
             case .full: "Readable labels with compact rates."
             case .compact: "Short labels with clear separators."

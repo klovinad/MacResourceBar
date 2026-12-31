@@ -23,7 +23,7 @@ enum MenuBarGraphicRenderer {
         var isTwoLines: Bool { self != .icons }
         var columnGap: CGFloat {
             switch self {
-            case .twoLinesIcons: 4
+            case .twoLinesIcons: 3
             case .twoLinesCompact: 6
             default: 10
             }
@@ -48,7 +48,7 @@ enum MenuBarGraphicRenderer {
         fileprivate func hasSameLabels(as other: Layout) -> Bool {
             guard style == other.style, size == other.size else { return false }
             return columns.elementsEqual(other.columns) { a, b in
-                a.x == b.x && a.width == b.width && a.labelWidth == b.labelWidth
+                a.x == b.x && a.width == b.width && a.labelWidth == b.labelWidth && a.stacksLabel == b.stacksLabel
                     && a.entries.elementsEqual(b.entries) { left, right in
                         left.label == right.label && left.symbolName == right.symbolName
                             && left.showsLabelWithIcon == right.showsLabelWithIcon
@@ -63,7 +63,7 @@ enum MenuBarGraphicRenderer {
         for entry in entries {
             if let last = groups.last, last.count == 1,
                (entry.pairID != nil && last[0].pairID == entry.pairID)
-                || (style.isTwoLines && entry.pairID == nil && last[0].pairID == nil) {
+                || ((style == .twoLines || style == .twoLinesCompact) && entry.pairID == nil && last[0].pairID == nil) {
                 groups[groups.count - 1].append(entry)
             } else {
                 groups.append([entry])
@@ -156,14 +156,15 @@ enum MenuBarGraphicRenderer {
                 for column in layout.columns {
                     for (index, entry) in column.entries.enumerated() {
                         let rowY = column.stacksLabel ? 11 : rowOrigin(index, in: column)
-                        let x = twoLineFrames(for: entry, column: column, style: layout.style).labelX
-                        if let symbol = twoLineSymbol(for: entry, style: layout.style) {
-                            draw(symbol, in: NSRect(x: x, y: rowY + 0.5, width: column.labelWidth, height: 10))
-                        } else {
-                            draw(entry.label, font: smallFont, x: x, rowY: rowY, rowHeight: 11, context: context)
-                        }
+                        let stacked = layout.style == .twoLinesIcons
+                        let x = labelOrigin(in: column, style: layout.style)
+                        let font = stacked ? captionFont(for: entry) : smallFont
+                        let label = stacked ? caption(for: entry) : entry.label
+                        context.setAlpha(column.stacksLabel ? 0.8 : 1)
+                        draw(label, font: font, x: x, rowY: rowY, rowHeight: 11, context: context)
                     }
                 }
+                context.setAlpha(1)
                 labels = context.makeImage().map { (layout, $0) }
             }
         }
@@ -172,8 +173,13 @@ enum MenuBarGraphicRenderer {
             if layout.style.isTwoLines {
                 for (index, entry) in column.entries.enumerated() {
                     let rowY = column.stacksLabel ? 0 : rowOrigin(index, in: column)
-                    let frames = twoLineFrames(for: entry, column: column, style: layout.style)
-                    draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context)
+                    let end = valueEnd(in: column, style: layout.style)
+                    if layout.style == .twoLinesIcons {
+                        drawReading(entry, end: end, rowY: rowY, context: context)
+                    } else {
+                        draw(entry.value, font: font, x: end - textWidth(entry.value, font: font),
+                             rowY: rowY, rowHeight: 11, context: context)
+                    }
                 }
             } else {
                 var x = column.x
@@ -207,40 +213,92 @@ enum MenuBarGraphicRenderer {
         column.entries.count == 1 ? 5.5 : (index == 0 ? 11 : 0)
     }
 
-    /// Align the value edge next to its identifier, independent of digit count
-    /// or rate units. Text-labelled styles retain their original leading labels.
-    static func twoLineFrames(for entry: MenuBarGraphicEntry, column: Column, style: Style)
-        -> (valueX: CGFloat, labelX: CGFloat) {
-        let trailing = style == .twoLinesIcons
-        let gap = column.labelWidth > 0 ? style.labelGap : 0
-        let end = column.x + column.width
-        let labelX = trailing ? end - column.labelWidth : column.x
-        let valueEnd = trailing && !column.stacksLabel ? labelX - gap : end
-        let run = glyphRun(entry.value, font: font(for: style))
-        if trailing, entry.widthTemplate == ByteRateFormatter.iconRateTemplate, entry.value != "N/A" {
-            // Anchor the unit. Its advance varies even with monospaced digits.
-            let unitIndex = CTLineGetStringRange(run.line).length - 1
-            let numberWidth = CTLineGetOffsetForStringIndex(run.line, unitIndex, nil)
-            return (valueEnd - unitWidth - numberWidth, labelX)
+    private static func caption(for entry: MenuBarGraphicEntry) -> String {
+        entry.symbolName == "internaldrive" ? "Mac" : entry.label
+    }
+
+    private static func captionFont(for entry: MenuBarGraphicEntry) -> NSFont {
+        entry.symbolName == "thermometer.medium" ? condensedFont : headingFont
+    }
+
+    static func labelOrigin(in column: Column, style: Style) -> CGFloat {
+        guard style == .twoLinesIcons else { return column.x }
+        let space = column.width - column.labelWidth
+        // Bias headings towards the right-aligned reading. Snap once at Retina scale.
+        let inset = column.stacksLabel ? (space * 2 / 3).rounded() / 2 : 0
+        return column.x + space - inset
+    }
+
+    static func valueEnd(in column: Column, style: Style) -> CGFloat {
+        let trailing = style == .twoLinesIcons && !column.stacksLabel && column.labelWidth > 0
+        return column.x + column.width - (trailing ? column.labelWidth + style.labelGap : 0)
+    }
+
+    // SF Condensed has proportional digits. Keep a fixed grid, even as the suffix changes.
+    // The highest rate is 1024T and the largest percentage is 100%, so the extra leading
+    // digit in either case can only be a 1. Fan speeds need all five full digit slots.
+    private static let digitSlot: CGFloat = 5.25
+    private static let unitSlot: CGFloat = 7.25
+
+    private static func readingWidth(_ entry: MenuBarGraphicEntry) -> CGFloat {
+        switch entry.widthTemplate {
+        case ByteRateFormatter.iconRateTemplate: return 4 + 3 * digitSlot + unitSlot
+        case "100%": return 22
+        case "100°": return 20
+        case "30000": return 5 * digitSlot
+        default: return valueWidth(for: entry, font: condensedFont, fixed: true)
         }
-        // Round the column, never the trailing text position. Rounding each
-        // value separately shifts % and ° by a pixel when a digit is added.
-        return (valueEnd - (trailing ? run.advance : run.width), labelX)
+    }
+
+    private static func drawReading(_ entry: MenuBarGraphicEntry, end: CGFloat, rowY: CGFloat, context: CGContext) {
+        let rate = entry.widthTemplate == ByteRateFormatter.iconRateTemplate
+        let gauge = entry.widthTemplate == "100%" || entry.widthTemplate == "100°"
+        var digits = entry.value[...]
+        var cursor = end
+        func put(_ text: String, at x: CGFloat) {
+            draw(text, font: condensedFont, x: x, rowY: rowY, rowHeight: 11, context: context)
+        }
+        guard entry.value != "N/A", rate || gauge || entry.widthTemplate == "30000" else {
+            put(entry.value, at: end - glyphRun(entry.value, font: condensedFont).advance)
+            return
+        }
+        if (rate || gauge), let suffix = digits.popLast() {
+            let unit = String(suffix)
+            cursor -= rate ? unitSlot : glyphRun(unit, font: condensedFont).advance
+            put(unit, at: cursor)
+        }
+        for (index, character) in digits.reversed().enumerated() {
+            let glyph = String(character)
+            let advance = glyphRun(glyph, font: condensedFont).advance
+            let slot: CGFloat
+            switch character {
+            case ".": slot = 2.5
+            case "1" where (rate && index == 3) || (gauge && index == 2): slot = 4
+            default: slot = character.isNumber ? digitSlot : advance
+            }
+            cursor -= slot
+            put(glyph, at: cursor + (slot - advance) / 2)
+        }
     }
 
     private static func measure(_ groups: [[MenuBarGraphicEntry]], style: Style, hiddenCount: Int) -> Layout {
         let font = font(for: style)
         var x = horizontalInset
         let columns = groups.map { entries -> Column in
-            let stacksLabel = style == .twoLinesIcons && entries.count == 1
-                && entries[0].showsLabelWithIcon && entries[0].pairID == nil
+            let stacked = style == .twoLinesIcons
+            let stacksLabel = stacked && entries.count == 1 && !entries[0].label.isEmpty
+            if stacked && x > horizontalInset && (entries[0].id == "disk" || entries[0].pairID == "network") {
+                x += 2
+            }
             let labelWidth: CGFloat
             let width: CGFloat
             if style.isTwoLines {
                 labelWidth = entries.map {
-                    twoLineSymbol(for: $0, style: style) == nil ? textWidth($0.label, font: font) : 11
+                    stacked ? textWidth(caption(for: $0), font: captionFont(for: $0)) : textWidth($0.label, font: font)
                 }.max() ?? 0
-                let reserved = entries.map { valueWidth(for: $0, font: font, fixed: true) }.max() ?? 0
+                let reserved = entries.map {
+                    stacked ? readingWidth($0) : valueWidth(for: $0, font: font, fixed: true)
+                }.max() ?? 0
                 width = stacksLabel ? max(labelWidth, reserved)
                     : labelWidth + (labelWidth > 0 ? style.labelGap : 0) + reserved
             } else {
@@ -261,25 +319,13 @@ enum MenuBarGraphicRenderer {
     }
 
     private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-    private static let unitWidth = textWidth("M", font: smallFont)
+    private static let condensedFont = NSFont.systemFont(ofSize: 10, weight: .medium, width: .condensed)
+    private static let headingFont = NSFont.systemFont(ofSize: 10, weight: .medium, width: .init(rawValue: -0.1))
     private static let largeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
     private static func font(for style: Style) -> NSFont {
         style.isTwoLines ? smallFont : largeFont
     }
-
-    private static func twoLineSymbol(for entry: MenuBarGraphicEntry, style: Style) -> NSImage? {
-        guard style == .twoLinesIcons, !entry.showsLabelWithIcon, entry.pairID != "network",
-              let name = entry.symbolName else { return nil }
-        if let symbol = twoLineSymbols[name] { return symbol }
-        let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium)
-                .applying(.init(paletteColors: [.black])))
-        twoLineSymbols[name] = symbol
-        return symbol
-    }
-
-    private static var twoLineSymbols: [String: NSImage] = [:]
 
     private static func draw(_ symbol: NSImage, in box: NSRect) {
         let scale = min(box.width / symbol.size.width, box.height / symbol.size.height)
@@ -317,7 +363,7 @@ enum MenuBarGraphicRenderer {
     }()
 
     private static func glyphRun(_ text: String, font: NSFont) -> GlyphRun {
-        let key = ((font === smallFont ? "s" : "l") + text) as NSString
+        let key = "\(ObjectIdentifier(font)):\(text)" as NSString
         if let run = glyphs.object(forKey: key) { return run }
         let run = GlyphRun(text, font: font)
         glyphs.setObject(run, forKey: key)

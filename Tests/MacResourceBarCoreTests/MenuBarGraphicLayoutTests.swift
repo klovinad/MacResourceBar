@@ -4,6 +4,38 @@ import XCTest
 
 final class MenuBarGraphicLayoutTests: XCTestCase {
     @MainActor
+    func testStackedLabelsKeepSavedStyleAndAllFourDriveNames() throws {
+        let suite = "MacResourceBar.stack-tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        preferences.menuBarLabelStyleRawValue = "twoLinesIcons"
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        XCTAssertEqual(model.menuBarLabelStyle.label, "Labels above values")
+        let disks = ["SAN", "BAC", "SSD", "WOR"].map {
+            MenuBarGraphicEntry(id: $0, label: $0, value: "1023M", widthTemplate: ByteRateFormatter.iconRateTemplate,
+                                symbolName: "externaldrive", showsLabelWithIcon: true)
+        }
+        let network = ["↓", "↑"].map {
+            MenuBarGraphicEntry(id: $0, label: $0, value: "0B", widthTemplate: ByteRateFormatter.iconRateTemplate,
+                                symbolName: nil, pairID: "network")
+        }
+        let entries = [gauge("ram")] + disks + network + [gauge("cpu")]
+        let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
+        XCTAssertEqual(layout.columns.map { $0.entries.map(\.label) },
+                       [["RAM"], ["SAN"], ["BAC"], ["SSD"], ["WOR"], ["↓", "↑"], ["CPU"]])
+        XCTAssertEqual(layout.columns.map(\.stacksLabel), [true, true, true, true, true, false, true])
+        XCTAssertEqual(layout.hiddenCount, 0)
+        let split = ["SANR", "SANW"].map {
+            MenuBarGraphicEntry(id: $0, label: $0, value: "0B", widthTemplate: ByteRateFormatter.iconRateTemplate,
+                                symbolName: nil, showsLabelWithIcon: true, pairID: "external-1")
+        }
+        let wrapped = MenuBarGraphicRenderer.previewRows(entries: disks + split + network, style: .twoLinesIcons, width: 72)
+        XCTAssertEqual(wrapped.flatMap(\.columns).map(\.entries), disks.map { [$0] } + [split, network])
+        XCTAssertTrue(wrapped.allSatisfy { $0.size.width <= 72 && $0.hiddenCount == 0 })
+    }
+
+    @MainActor
     func testNativeStatusImageHasVisibleInkAtBothDisplayDensities() throws {
         let layout = MenuBarGraphicRenderer.layout(entries: [gauge("cpu"), gauge("ram")], style: .twoLinesIcons)
         let image = MenuBarGraphicRenderer.image(for: layout)
@@ -205,7 +237,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                     .first { $0.pixelsHigh == 44 })
                 // Sample only the trailing glyph, excluding the changing digits.
                 let end = rep.pixelsWide - 4
-                let start = end - (suffix == "%" ? 18 : 8)
+                let start = end - (suffix == "%" ? 14 : 8)
                 var alpha = Data()
                 for y in 0..<rep.pixelsHigh {
                     for x in start..<end {
@@ -234,8 +266,8 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
         let initial = model.menuBarGraphicEntries(for: .twoLinesIcons)
         let disk = try XCTUnwrap(initial.first { $0.id == "disk" })
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var anchors: [String: CGFloat] = [:]
+        var suffixes: [String: [UInt8]] = [:]
         for rate in ["99.9M", "100M", "327M", "1000M", "1021M", "1023M", "1.0G", "9.0K",
                      "0B", "1024T", "≥1P", "N/A"] {
             var entries = initial.map { entry in
@@ -246,30 +278,40 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             entries.insert(.init(id: "external", label: "SAN", value: rate, widthTemplate: disk.widthTemplate,
                                  symbolName: "externaldrive", showsLabelWithIcon: true), at: 4)
             let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
-            XCTAssertEqual(layout.size, NSSize(width: 191, height: 22))
+            XCTAssertEqual(layout.size, NSSize(width: 182, height: 22))
             XCTAssertEqual(layout.hiddenCount, 0)
             XCTAssertEqual(layout.columns.flatMap(\.entries).map(\.id), entries.map(\.id))
             XCTAssertEqual(MenuBarGraphicRenderer.previewRows(entries: entries, style: .twoLinesIcons,
-                                                              width: 191).map(\.size), [layout.size])
+                                                              width: 182).map(\.size), [layout.size])
+            let rep = try XCTUnwrap(MenuBarGraphicRenderer.image(for: layout).representations
+                .compactMap { $0 as? NSBitmapImageRep }.first { $0.pixelsHigh == 44 })
             for column in layout.columns {
-                for entry in column.entries {
-                    let frame = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: .twoLinesIcons)
-                    XCTAssertEqual(frame.labelX, anchors[entry.id, default: frame.labelX])
-                    anchors[entry.id] = frame.labelX
-                    XCTAssertGreaterThanOrEqual(frame.valueX, column.x)
+                let labelX = MenuBarGraphicRenderer.labelOrigin(in: column, style: .twoLinesIcons)
+                let end = MenuBarGraphicRenderer.valueEnd(in: column, style: .twoLinesIcons)
+                for (index, entry) in column.entries.enumerated() {
+                    XCTAssertEqual(labelX, anchors[entry.id, default: labelX])
+                    anchors[entry.id] = labelX
                     guard entry.value == rate, rate != "N/A" else { continue }
-                    let number = NSAttributedString(string: String(rate.dropLast()), attributes: [.font: font])
-                    let unitX = frame.valueX + number.size().width
-                    let key = entry.id + "-unit"
-                    XCTAssertEqual(unitX, anchors[key, default: unitX], accuracy: 0.01, rate)
-                    anchors[key] = unitX
+                    // Compare the rendered suffix across decimal, integer and four-digit readings.
+                    let y = column.stacksLabel || index == 1 ? 22 : 0
+                    let x = Int(end * 2)
+                    var alpha = [UInt8]()
+                    for row in y..<(y + 22) {
+                        for pixel in (x - 14)..<x {
+                            alpha.append(UInt8(255 * (rep.colorAt(x: pixel, y: row)?.alphaComponent ?? 0)))
+                        }
+                    }
+                    XCTAssertTrue(alpha.contains { $0 > 128 })
+                    let key = entry.id + String(rate.suffix(1))
+                    XCTAssertEqual(alpha, suffixes[key, default: alpha], rate)
+                    suffixes[key] = alpha
                 }
             }
         }
     }
 
     @MainActor
-    func testTwoLineVariantsKeepAllEightValuesAndFixedColumnsAcrossUnits() {
+    func testTwoLineVariantsKeepAllEightValuesAndFixedColumnsAcrossUnits() throws {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         func width(_ text: String) -> CGFloat {
             NSAttributedString(string: text, attributes: [.font: font]).size().width
@@ -296,7 +338,9 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             }
             let initial = MenuBarGraphicRenderer.layout(entries: entries(bytes: 0), style: style)
             XCTAssertEqual(initial.columns.map { $0.entries.map(\.id) },
-                [["temp", "cpu"], ["ram", "disk"], ["backup", "sandisk"], ["download", "upload"]])
+                style == .twoLinesIcons
+                    ? [["temp"], ["cpu"], ["ram"], ["disk"], ["backup"], ["sandisk"], ["download", "upload"]]
+                    : [["temp", "cpu"], ["ram", "disk"], ["backup", "sandisk"], ["download", "upload"]])
             XCTAssertEqual(initial.hiddenCount, 0)
             widths.append(initial.size.width)
             let rates = (0...4).flatMap { unit in
@@ -307,17 +351,27 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 XCTAssertEqual(updated.size, initial.size)
                 XCTAssertEqual(updated.columns.map(\.x), initial.columns.map(\.x))
                 XCTAssertEqual(updated.columns.map(\.width), initial.columns.map(\.width))
-                for column in updated.columns {
-                    let gap: CGFloat = style == .twoLinesIcons ? 2 : 3
-                    let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? gap : 0)
-                    for entry in column.entries {
-                        XCTAssertLessThanOrEqual(width(entry.value), valueSpace)
-                        if style == .twoLinesIcons {
-                            let frames = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: style)
-                            XCTAssertGreaterThanOrEqual(frames.valueX, column.x)
-                            XCTAssertGreaterThanOrEqual(frames.labelX - (frames.valueX + width(entry.value)), gap)
-                            XCTAssertEqual(frames.labelX, column.x + column.width - column.labelWidth)
-                            XCTAssertLessThanOrEqual(frames.labelX + column.labelWidth, column.x + column.width)
+                if style == .twoLinesIcons {
+                    let rep = try XCTUnwrap(MenuBarGraphicRenderer.image(for: updated).representations
+                        .compactMap { $0 as? NSBitmapImageRep }.first { $0.pixelsHigh == 44 })
+                    for column in updated.columns {
+                        let labelX = MenuBarGraphicRenderer.labelOrigin(in: column, style: style)
+                        let end = MenuBarGraphicRenderer.valueEnd(in: column, style: style)
+                        XCTAssertGreaterThanOrEqual(labelX, column.x)
+                        XCTAssertLessThanOrEqual(labelX + column.labelWidth, column.x + column.width)
+                        if !column.stacksLabel { XCTAssertEqual(labelX - end, 2) }
+                        // Check real ink, including the space before the value and the network arrow.
+                        let borders = [Int(column.x * 2) - 2, Int(end * 2) + 1]
+                        for x in borders {
+                            let ink = (0..<rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.1 }
+                            XCTAssertFalse(ink, "Ink outside column at \(x) for \(bytes)")
+                        }
+                    }
+                } else {
+                    for column in updated.columns {
+                        let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? 3 : 0)
+                        for entry in column.entries {
+                            XCTAssertLessThanOrEqual(width(entry.value), valueSpace)
                         }
                     }
                 }
