@@ -29,7 +29,7 @@ final class PopoverUpdateRelay: ObservableObject {
     }
 }
 
-private extension Color {
+extension Color {
     /// Keeps supporting text visually subordinate without dropping below
     /// normal-text contrast on the app's light or dark surfaces.
     static var accessibleSecondaryText: Color {
