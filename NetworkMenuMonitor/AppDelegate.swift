@@ -473,7 +473,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         let controller = NSHostingController(rootView: SettingsView(viewModel: viewModel) { [weak self] height in
-            self?.resizeSettings(height: height)
+            // The first measurement can arrive while NSWindow is still attaching the hosting view.
+            Task { @MainActor [weak self] in
+                self?.resizeSettings(height: height)
+            }
         })
         let window = NSWindow(contentViewController: controller)
         window.title = "MacResourceBar Settings"

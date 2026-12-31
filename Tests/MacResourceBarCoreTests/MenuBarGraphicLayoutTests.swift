@@ -67,6 +67,31 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsPreviewKeepsAllColumnsAndBothNetworkDirectionsWhenWrapping() {
+        let network = ["download", "upload"].map {
+            MenuBarGraphicEntry(id: $0, label: $0 == "download" ? "↓" : "↑", value: "39.8M",
+                                widthTemplate: "1023.9M", symbolName: nil, pairID: "network")
+        }
+        let disks = (0..<12).map {
+            MenuBarGraphicEntry(id: "disk-\($0)", label: "SAN", value: "0B", widthTemplate: "1023.9M",
+                                symbolName: "externaldrive", showsLabelWithIcon: true)
+        }
+        let entries = [gauge("temp"), gauge("cpu"), gauge("ram")] + disks + network
+        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons, .icons] {
+            let full = MenuBarGraphicRenderer.layout(entries: entries, style: style, maximumWidth: .greatestFiniteMagnitude)
+            let exact = MenuBarGraphicRenderer.previewRows(entries: entries, style: style, width: full.size.width)
+            XCTAssertEqual(exact, [full])
+            for width in [245, 260, full.size.width - 1] {
+                let rows = MenuBarGraphicRenderer.previewRows(entries: entries, style: style, width: width)
+                XCTAssertGreaterThan(rows.count, 1)
+                XCTAssertTrue(rows.allSatisfy { $0.size.width <= width && $0.hiddenCount == 0 })
+                XCTAssertEqual(rows.flatMap(\.columns).map(\.entries), full.columns.map(\.entries))
+                XCTAssertEqual(rows.last?.columns.last?.entries, network)
+            }
+        }
+    }
+
+    @MainActor
     func testOddMetricCountAndOverflowKeepNetworkDirectionsTogether() {
         let network = ["download", "upload"].map {
             MenuBarGraphicEntry(id: $0, label: $0 == "download" ? "↓" : "↑", value: "28 MB/s",

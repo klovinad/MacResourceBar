@@ -15,6 +15,8 @@ struct MenuBarGraphicEntry: Equatable {
 /// accessibility behavior. The preview uses the same measured columns.
 @MainActor
 enum MenuBarGraphicRenderer {
+    private static let horizontalInset: CGFloat = 2
+
     enum Style {
         case twoLines, twoLinesCompact, twoLinesIcons, icons
 
@@ -80,6 +82,26 @@ enum MenuBarGraphicRenderer {
         return measure([[MenuBarGraphicEntry(
             id: "overflow", label: "", value: "…", widthTemplate: "…", symbolName: nil
         )]], style: style, hiddenCount: entries.count)
+    }
+
+    /// Settings can wrap whole columns instead of dropping values like a constrained status item.
+    static func previewRows(entries: [MenuBarGraphicEntry], style: Style, width: CGFloat) -> [Layout] {
+        let groups = groups(for: entries, style: style)
+        let full = measure(groups, style: style, hiddenCount: 0)
+        guard full.size.width > width else { return [full] }
+
+        var rows: [Layout] = []
+        var start = 0
+        for index in full.columns.indices.dropFirst() {
+            let column = full.columns[index]
+            let extent = column.x + column.width - full.columns[start].x + 2 * horizontalInset
+            if extent > width {
+                rows.append(measure(Array(groups[start..<index]), style: style, hiddenCount: 0))
+                start = index
+            }
+        }
+        rows.append(measure(Array(groups[start...]), style: style, hiddenCount: 0))
+        return rows
     }
 
     static func image(for layout: Layout) -> NSImage {
@@ -190,7 +212,7 @@ enum MenuBarGraphicRenderer {
 
     private static func measure(_ groups: [[MenuBarGraphicEntry]], style: Style, hiddenCount: Int) -> Layout {
         let font = font(for: style)
-        var x: CGFloat = 2
+        var x = horizontalInset
         let columns = groups.map { entries -> Column in
             let labelWidth: CGFloat
             let width: CGFloat
@@ -213,7 +235,7 @@ enum MenuBarGraphicRenderer {
             return column
         }
         return Layout(style: style, columns: columns,
-                      size: NSSize(width: max(22, x - style.columnGap + 2), height: 22), hiddenCount: hiddenCount)
+                      size: NSSize(width: max(22, x - style.columnGap + horizontalInset), height: 22), hiddenCount: hiddenCount)
     }
 
     private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)

@@ -36,7 +36,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 15)
+            .padding(.vertical, 12)
             .frame(maxWidth: 620, alignment: .leading)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { geometry in
@@ -86,21 +86,26 @@ struct SettingsView: View {
 
 struct MenuBarEditor: View {
     @ObservedObject var viewModel: MenuBarViewModel
+    @State private var previewWidth = CGFloat.greatestFiniteMagnitude
     @State private var draggedMetric: MenuBarViewModel.TrayMetric?
     @State private var placement: TrayMetricDropPlacement?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                ScrollView(.horizontal) {
-                    preview.padding(.horizontal, 10).frame(height: 36)
-                }
-                .frame(height: 38)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Menu bar preview")
-                .accessibilityValue(viewModel.menuBarAccessibilityComponents.joined(separator: ", "))
+            HStack(spacing: 8) {
+                preview
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        if width > 0 { previewWidth = width }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 38)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Menu bar preview")
+                    .accessibilityValue(viewModel.menuBarAccessibilityComponents.joined(separator: ", "))
                 Picker("Menu bar style", selection: Binding(
                     get: { viewModel.menuBarLabelStyle }, set: viewModel.setMenuBarLabelStyle
                 )) {
@@ -109,7 +114,7 @@ struct MenuBarEditor: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 164)
+                .frame(width: 152)
                 .onMoveCommand(perform: viewModel.moveMenuBarLabelStyle)
             }
 
@@ -128,16 +133,39 @@ struct MenuBarEditor: View {
 
     @ViewBuilder private var preview: some View {
         if let style = viewModel.menuBarLabelStyle.graphicStyle {
-            Image(nsImage: MenuBarGraphicRenderer.image(for: MenuBarGraphicRenderer.layout(
-                entries: viewModel.menuBarGraphicEntries(for: viewModel.menuBarLabelStyle), style: style
-            )))
-            .renderingMode(.template)
-            .foregroundStyle(.primary)
+            let rows = MenuBarGraphicRenderer.previewRows(
+                entries: viewModel.menuBarGraphicEntries(for: viewModel.menuBarLabelStyle),
+                style: style, width: previewWidth
+            )
+            VStack(spacing: 4) {
+                ForEach(rows.indices, id: \.self) { index in
+                    Image(nsImage: MenuBarGraphicRenderer.image(for: rows[index]))
+                        .renderingMode(.template)
+                        .foregroundStyle(.primary)
+                }
+            }
         } else {
-            Text(viewModel.menuBarTitle)
+            Text(verbatim: previewText)
                 .font(.body.monospacedDigit().weight(.medium))
-                .fixedSize(horizontal: true, vertical: false)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var previewText: String {
+        // Wrap between metrics, keeping paired rates and units such as MB/s together.
+        var text = ""
+        var previousPair: String?
+        for slot in viewModel.menuBarDisplaySlots(for: viewModel.menuBarLabelStyle) {
+            if !text.isEmpty {
+                let paired = slot.pairID != nil && slot.pairID == previousPair
+                text += paired ? "\u{00a0}" : viewModel.menuBarComponentSeparator
+            }
+            text += slot.text.replacingOccurrences(of: " ", with: "\u{00a0}")
+                .replacingOccurrences(of: "/", with: "/\u{2060}")
+            previousPair = slot.pairID
+        }
+        return text
     }
 
     private func metricRow(_ metric: MenuBarViewModel.TrayMetric, width: CGFloat) -> some View {
