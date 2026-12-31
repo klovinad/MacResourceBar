@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class PopoverUpdateRelay: ObservableObject {
     @Published private var revision = 0
     @Published var compactMetricsExpanded = false
+    @Published var page = LoadPage.apps
     private let viewModel: MenuBarViewModel
     private var subscription: AnyCancellable?
 
@@ -175,6 +176,7 @@ struct MenuBarPopoverView: View {
         }
         .onDisappear {
             inspection = nil
+            updates.page = .apps
             resetTrayMetricDragState()
             hoveredTrayMetric = nil
             isAppTableHovered = false
@@ -237,11 +239,16 @@ struct MenuBarPopoverView: View {
             if let inspection {
                 HistoryInspector(history: viewModel.history, selection: inspection,
                                  color: historyColor(for: inspection.metric),
-                                 onSelect: { self.inspection = $0 }, dismiss: { self.inspection = nil })
+                                 onSelect: { self.inspection = $0 }, returnLabel: updates.page.title, dismiss: { self.inspection = nil })
             } else {
-                appTableControls
-                Divider()
-                content
+                switch updates.page {
+                case .apps:
+                    appTableControls
+                    Divider()
+                    content
+                case .growth, .events:
+                    LoadDetailsView(model: viewModel, updates: updates) { inspection = $0 }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -277,6 +284,20 @@ struct MenuBarPopoverView: View {
             }
 
             Spacer(minLength: 0)
+
+            Picker("View", selection: Binding(
+                get: { updates.page },
+                set: { inspection = nil; updates.page = $0 }
+            )) {
+                ForEach(LoadPage.allCases, id: \.self) { page in
+                    Text(page.title).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(maxWidth: 228)
+            .accessibilityLabel("View")
 
             Picker("Menu bar style", selection: Binding(
                 get: { viewModel.menuBarLabelStyle },
@@ -744,7 +765,7 @@ struct MenuBarPopoverView: View {
                         .foregroundStyle(Color.accessibleSecondaryText)
 
                     Picker("Applications", selection: Binding(
-                        get: { viewModel.activeAppsOnly },
+                        get: { viewModel.usesActivityFilter && viewModel.activeAppsOnly },
                         set: { viewModel.setActiveAppsOnly($0) }
                     )) {
                         Text("All").tag(false)
@@ -753,7 +774,10 @@ struct MenuBarPopoverView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 112)
-                    .help("Show all applications or only applications with current activity")
+                    .disabled(!viewModel.usesActivityFilter)
+                    .help(viewModel.usesActivityFilter
+                          ? "Show all applications or only applications with current activity"
+                          : "Search and memory sorting include idle applications. Minimum still applies.")
                 }
 
                 Menu {

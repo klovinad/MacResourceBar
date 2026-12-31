@@ -42,16 +42,19 @@ struct AppSnapshotFilterState {
         return search.isEmpty || snapshot.displayName.localizedCaseInsensitiveContains(search)
     }
 
+    static func usesActivityFilter(search: String, sort: MenuBarViewModel.AppSortOrder) -> Bool {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && sort != .memoryRate
+    }
+
     private func isActive(_ snapshot: AppResourceSnapshot) -> Bool {
         // Minimum is an independent filter. Previously it silently stopped
         // working when "All" applications was selected.
         if threshold > 0, activityValue(for: snapshot) < threshold {
             return false
         }
-        guard activeOnly else { return true }
+        // Preserve the saved choice while looking up an idle app or ranking resident memory.
+        guard activeOnly, Self.usesActivityFilter(search: searchText, sort: sortOrder) else { return true }
 
-        // "Active" has one stable meaning regardless of the metric selected
-        // for Minimum.
         return snapshot.cpuUsagePercent >= 0.1
             || snapshot.diskBytesPerSecond >= 1_024
             || snapshot.networkBytesPerSecond >= 1_024

@@ -25,6 +25,18 @@ Search, filter or sort the app table. Memory thresholds use bytes. Disk and netw
 - Per-app network rates are estimates. They need two snapshots and can lag behind system totals. VPN traffic can appear on multiple interfaces. Choose the primary interface to limit double counting.
 - Disconnected disks return to the menu bar when reconnected if still selected.
 
+## Finding changes in load
+
+**Apps** ranks multi-core CPU usage above a single busy core in Overall. Searching by name and sorting by Memory include idle apps. The selected minimum still applies. Clearing the search and leaving Memory sorting restores the previous All or Active choice.
+
+**Growth** compares measured app values roughly 1, 5 or 15 minutes apart. Each list shows up to three increases and the actual time between readings. CPU is expressed in cores. Disk and network changes compare rates, without adding up transferred bytes. App comparisons require two usable readings for the same running instance. Paused collection, long gaps and relaunches need fresh readings. Network sampling is independent.
+
+**Events** retains up to 60 entries in memory for 15 minutes. Select a row with a chevron to inspect the system graph near its timestamp. A simultaneous rise in two metrics alone cannot establish what caused a slowdown.
+
+- System events cover memory pressure changes, swap growth of at least 512 MiB within 70 seconds, CPU at or above 85% for 10 seconds and recovery below 70%, and internal disk activity reaching 250 MiB/s.
+- App events flag the largest increases over roughly one minute at 1 CPU core, 512 MiB of memory, 100 MiB/s of disk activity or 10 MiB/s of network traffic. A memory jump of 512 MiB between consecutive samples is also eligible immediately. Repeated alerts for an app and metric are suppressed for one minute.
+- App comparisons use up to 256 groups from the existing samples. There is no additional background poll. The list resets when MacResourceBar quits.
+
 ## Menu Bar Styles
 
 Choose a style in the dashboard header or **Settings → Menu Bar**. The choice survives a relaunch. The three two-line layouts use fixed-width columns.

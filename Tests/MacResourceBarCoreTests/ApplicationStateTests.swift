@@ -46,6 +46,24 @@ final class ApplicationStateTests: XCTestCase {
     }
 
     @MainActor
+    func testLoadSearchAndMemorySortIncludeIdleApplicationsWithoutLosingMinimum() {
+        let quiet = snapshot(name: "Idle Editor", pid: 40, bundle: "test.idle", ram: 12 << 30)
+        let busy = snapshot(name: "Encoder", pid: 41, bundle: "test.busy", cpu: 800, ram: 1 << 30)
+        let other = snapshot(name: "Browser", pid: 42, bundle: "test.reader", cpu: 100, ram: 2 << 30)
+        func names(_ order: MenuBarViewModel.AppSortOrder, _ query: String = "", minimum: Double = 0) -> [String] {
+            AppSnapshotFilterState(snapshots: [other, quiet, busy], searchText: query,
+                resourceFilter: .memory, threshold: minimum, sortOrder: order,
+                customOrder: [], activeOnly: true, showHelperProcesses: false).filteredSnapshots.map(\.displayName)
+        }
+        XCTAssertEqual(names(.totalRate), ["Encoder", "Browser"])
+        XCTAssertEqual(names(.memoryRate), ["Idle Editor", "Browser", "Encoder"])
+        XCTAssertEqual(names(.totalRate, " edITor "), ["Idle Editor"])
+        XCTAssertEqual(names(.totalRate, "   "), ["Encoder", "Browser"])
+        XCTAssertTrue(names(.totalRate, "Editor", minimum: 13 * 1_073_741_824).isEmpty)
+        XCTAssertEqual(names(.cpuRate), ["Encoder", "Browser"])
+    }
+
+    @MainActor
     func testMinimumWorksWithAllAndActiveIgnoresIdleMemory() {
         let quiet = snapshot(name: "Quiet", pid: 42, bundle: "test.quiet", ram: 4_000_000_000)
         let active = snapshot(name: "Active", pid: 43, bundle: "test.active", cpu: 20, ram: 32_000_000)

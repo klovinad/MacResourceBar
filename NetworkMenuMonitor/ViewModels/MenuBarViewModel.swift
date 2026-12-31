@@ -142,6 +142,11 @@ final class MenuBarViewModel: ObservableObject {
     @Published private(set) var appSnapshots: [AppResourceSnapshot] = []
     @Published private(set) var appSnapshotsAreFresh = false
     private(set) var history = ResourceHistory()
+    let loadAnalysis = LoadAnalysis()
+
+    var usesActivityFilter: Bool {
+        AppSnapshotFilterState.usesActivityFilter(search: appSearchText, sort: appSortOrder)
+    }
     private var systemCadence: TimeInterval { highRefreshEnabled ? 1 : 10 }
     @Published private(set) var perAppStatusMessage: String?
     @Published private(set) var settingsErrorMessage: String?
@@ -356,6 +361,7 @@ final class MenuBarViewModel: ObservableObject {
         swapUsedBytes = sample.swapUsedBytes
         memoryPressure = sample.memoryPressure
         systemMetricsLastUpdatedAt = sample.timestamp
+        loadAnalysis.recordSystem(sample)
         recordHistory(sample)
         trayNeedsUpdate.send()
     }
@@ -390,6 +396,10 @@ final class MenuBarViewModel: ObservableObject {
         let groups = current && !showHelperProcesses
             ? appTableSnapshots
             : filterState(for: update.snapshots).groupedSnapshots()
+        if current {
+            loadAnalysis.recordApps(groups.compactMap(\.loadReading), at: interval.end, wall: update.wallEnd,
+                                    networkOnly: update.networkOnly)
+        }
         let leaders = AppMeasurement.leaders(in: groups, networkOnly: update.networkOnly)
         history.recordApps(AppMeasurement(interval: interval, leaders: leaders, wallEnd: update.wallEnd),
                            metrics: update.networkOnly ? [.network] : [.cpu, .memory, .disk],
@@ -805,6 +815,7 @@ final class MenuBarViewModel: ObservableObject {
 
     func setNetworkSource(_ source: NetworkTotalsMonitor.Source) {
         guard networkSource != source else { return }
+        loadAnalysis.pauseNetwork()
         networkSource = source
         preferences.networkSourceRawValue = source.rawValue
         networkTotalsLastUpdatedAt = nil
@@ -861,6 +872,7 @@ final class MenuBarViewModel: ObservableObject {
 
     func setPopoverVisible(_ visible: Bool) {
         guard perAppMonitoringVisible != visible else { return }
+        if !visible { loadAnalysis.pauseApps() }
         history.setAppsOpen(visible, at: HistoryClock.now)
         perAppMonitoringVisible = visible
         appSnapshotsAreFresh = false
@@ -1598,6 +1610,7 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private func handleNetworkPathReset() {
+        loadAnalysis.pauseNetwork()
         totalDownloadBytesPerSecond = 0
         totalUploadBytesPerSecond = 0
         networkTotalsLastUpdatedAt = nil

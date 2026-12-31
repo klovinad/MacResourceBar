@@ -113,8 +113,20 @@ struct AppResourceSnapshot: Identifiable, Equatable {
         diskReadBytesPerSecond + diskWriteBytesPerSecond
     }
 
+    var loadReading: LoadReading? {
+        guard let identity = processIdentities.values.min(by: {
+            $0.startTimeMicroseconds < $1.startTimeMicroseconds
+        }) else { return nil }
+        // An incomplete group is a lower bound, unsuitable for computing a delta.
+        return LoadReading(id: "\(identity.pid)-\(identity.startTimeMicroseconds)", name: displayName,
+                           cpu: availableMetrics.contains(.cpu) ? cpuUsagePercent : nil,
+                           memory: availableMetrics.contains(.memory) ? ramBytes : nil,
+                           disk: availableMetrics.contains(.disk) ? diskBytesPerSecond : nil,
+                           network: availableMetrics.contains(.network) ? networkBytesPerSecond : nil)
+    }
+
     var totalActivityScore: Double {
-        let cpuPoints = min(max(cpuUsagePercent, 0), 100)
+        let cpuPoints = max(cpuUsagePercent, 0)
         let memoryPoints = min(Double(ramBytes) / (512 * 1024 * 1024), 100)
         let diskPoints = min(diskBytesPerSecond / (1024 * 1024), 100)
         let networkPoints = min(networkBytesPerSecond / (1024 * 1024), 100)

@@ -77,6 +77,7 @@ struct HistoryInspector: View {
     let selection: HistorySelection
     let color: Color
     let onSelect: (HistorySelection) -> Void
+    let returnLabel: String
     let dismiss: () -> Void
 
     var body: some View {
@@ -91,7 +92,7 @@ struct HistoryInspector: View {
                 HStack {
                     Text("\(metric.title) history").font(.headline)
                     Spacer()
-                    Button("Applications", action: dismiss)
+                    Button(returnLabel, action: dismiss)
                         .controlSize(.small)
                 }
                 HistoryChart(metric: metric, points: points, end: end, color: color, selection: time) {
