@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class PopoverUpdateRelay: ObservableObject {
     @Published private var revision = 0
-    @Published var compactMetricsExpanded = false
+    @Published var comparisonSeconds = 60
     @Published var page = LoadPage.apps
     private let viewModel: MenuBarViewModel
     private var subscription: AnyCancellable?
@@ -51,101 +51,19 @@ private struct AppOrderDragItem: Codable, Transferable {
     }
 }
 
-private enum TrayMetricDropEdge: Equatable {
-    case before
-    case after
-}
-
-private struct TrayMetricDropPlacement: Equatable {
-    let targetMetric: MenuBarViewModel.TrayMetric
-    let edge: TrayMetricDropEdge
-}
-
-private struct TrayMetricDropDelegate: DropDelegate {
-    typealias TrayMetric = MenuBarViewModel.TrayMetric
-
-    let targetMetric: TrayMetric
-    let targetHeight: CGFloat
-    @Binding var draggedMetric: TrayMetric?
-    @Binding var dropPlacement: TrayMetricDropPlacement?
-    let animation: Animation?
-    let moveMetric: (TrayMetric, TrayMetric, TrayMetricDropEdge) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggedMetric != nil
-            && info.hasItemsConforming(to: [UTType.utf8PlainText.identifier])
-    }
-
-    func dropEntered(info: DropInfo) {
-        updateDropPlacement(info: info)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info) else { return nil }
-        updateDropPlacement(info: info)
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        if dropPlacement?.targetMetric == targetMetric {
-            dropPlacement = nil
-        }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard validateDrop(info: info), let sourceMetric = draggedMetric else {
-            clearDragState()
-            return false
-        }
-
-        let placement = placement(for: info)
-        withAnimation(animation) {
-            moveMetric(sourceMetric, placement.targetMetric, placement.edge)
-        }
-
-        clearDragState()
-        return true
-    }
-
-    private func updateDropPlacement(info: DropInfo) {
-        guard validateDrop(info: info) else { return }
-        let proposedPlacement = placement(for: info)
-        guard proposedPlacement != dropPlacement else { return }
-        dropPlacement = proposedPlacement
-    }
-
-    private func placement(for info: DropInfo) -> TrayMetricDropPlacement {
-        TrayMetricDropPlacement(
-            targetMetric: targetMetric,
-            edge: info.location.y < targetHeight / 2 ? .before : .after
-        )
-    }
-
-    private func clearDragState() {
-        draggedMetric = nil
-        dropPlacement = nil
-    }
-}
-
 struct MenuBarPopoverView: View {
     let viewModel: MenuBarViewModel
     @ObservedObject var updates: PopoverUpdateRelay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var draggedTrayMetric: MenuBarViewModel.TrayMetric?
-    @State private var trayMetricDropPlacement: TrayMetricDropPlacement?
     @State private var draggedAppKey: String?
-    @State private var hoveredTrayMetric: MenuBarViewModel.TrayMetric?
     @State private var lockedAppOrder: [String]?
     @State private var isAppTableHovered = false
     @State private var focusedAppControlKey: String?
     @State private var inspection: HistorySelection?
-    @FocusState private var focusedTrayMetric: MenuBarViewModel.TrayMetric?
-    @FocusState private var focusedExternalDiskID: String?
     @FocusState private var focusedSortOrder: MenuBarViewModel.AppSortOrder?
 
     private let tableScrollbarReserve: CGFloat = 14
-    private let sidebarWidth: CGFloat = 200
     @State private var editMetrics = false
     @State private var filterOpen = false
     @Environment(\.colorScheme) private var scheme
@@ -208,12 +126,13 @@ struct MenuBarPopoverView: View {
 
     private func instrument(_ item: LoadMetric) -> some View {
         let color = item.color(scheme)
-        let active = ranked && item == selectedResource
+        let choosingRank = ranked && inspection == nil && !editMetrics
+        let active = inspection.map { $0.metric == item.graph } ?? (choosingRank && item == selectedResource)
         let stats = readout(item)
         let points = viewModel.history.series[item.graph] ?? []
         return VStack(alignment: .leading, spacing: 4) {
             Button {
-                if ranked {
+                if choosingRank {
                     resetTableInteraction()
                     viewModel.selectRankingResource(item)
                 } else {
@@ -240,17 +159,17 @@ struct MenuBarPopoverView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!ranked && points.isEmpty)
-            .help((ranked ? "Rank apps by " : "Show peak for ") + item.graph.title)
+            .disabled(!choosingRank && points.isEmpty)
+            .help((choosingRank ? "Rank apps by " : "Show peak for ") + item.graph.title)
             .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityLabel((ranked ? "Rank by " : "Show peak for ") + item.graph.title)
+            .accessibilityLabel((choosingRank ? "Rank by " : "Show peak for ") + item.graph.title)
             .accessibilityValue(metricValue(for: item.graph))
             if points.isEmpty {
                 Rectangle().fill(Color.primary.opacity(0.13)).frame(height: 1)
                     .frame(height: 35)
             } else {
                 HistoryChart(metric: item.graph, points: points, end: HistoryClock.now, color: color,
-                             selection: nil, showsArea: true) { point in
+                             selection: inspection?.point.time, showsArea: true) { point in
                     inspection = HistorySelection(metric: item.graph, point: point)
                 }
                 .frame(height: 35)
@@ -328,14 +247,46 @@ struct MenuBarPopoverView: View {
         .controlSize(.small)
     }
 
-    private func appsLayout(width: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            instrumentStrip
-            appTableControls
-            content(width: width)
-            Divider()
-            summaryFooter
+    // Keep the header and live instruments mounted while navigating.
+    // Only the content below them changes, including during history inspection.
+    @ViewBuilder
+    private func panelContent(width: CGFloat) -> some View {
+        if let inspection {
+            HistoryInspector(
+                history: viewModel.history,
+                selection: inspection,
+                color: historyColor(for: inspection.metric),
+                onSelect: { self.inspection = $0 }
+            )
+        } else if editMetrics {
+            ScrollView {
+                VStack(spacing: 16) {
+                    MenuBarEditor(viewModel: viewModel)
+                    DiskSettings(viewModel: viewModel, directSelection: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+            }
+        } else {
+            switch updates.page {
+            case .apps:
+                appTableControls
+                content(width: width)
+                Divider()
+                summaryFooter
+            case .growth, .events:
+                LoadDetailsView(model: viewModel, updates: updates) { inspection = $0 }
+            }
         }
+    }
+
+    private func panel(width: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            header
+            instrumentStrip
+            panelContent(width: width)
+        }
+        .frame(width: width, alignment: .top)
     }
 
     var body: some View {
@@ -354,12 +305,13 @@ struct MenuBarPopoverView: View {
             }
 
             GeometryReader { geometry in
-                VStack(alignment: .leading, spacing: 10) {
-                    header
-                    mainLayout(
-                        isCompact: geometry.size.width < 840,
-                        availableWidth: max(geometry.size.width - 28, 0)
-                    )
+                let availableWidth = geometry.size.width - 28
+                Group {
+                    if availableWidth >= 620 {
+                        panel(width: availableWidth)
+                    } else {
+                        ScrollView(.horizontal) { panel(width: 620) }
+                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -371,85 +323,8 @@ struct MenuBarPopoverView: View {
             editMetrics = false
             filterOpen = false
             updates.page = .apps
-            resetTrayMetricDragState()
-            hoveredTrayMetric = nil
             resetTableInteraction()
         }
-    }
-
-    @ViewBuilder
-    private func mainLayout(isCompact: Bool, availableWidth: CGFloat) -> some View {
-        if updates.page == .apps && inspection == nil && !editMetrics {
-            if availableWidth >= 620 {
-                appsLayout(width: availableWidth)
-            } else {
-                ScrollView(.horizontal) { appsLayout(width: 620).frame(width: 620) }
-            }
-        } else if isCompact {
-            VStack(alignment: .leading, spacing: 8) {
-                DisclosureGroup(isExpanded: $updates.compactMetricsExpanded) {
-                    sidebar
-                        .frame(maxHeight: 190, alignment: .topLeading)
-                        .padding(.top, 6)
-                } label: {
-                    HStack {
-                        Text("Menu bar metrics")
-                            .font(.callout.weight(.semibold))
-                        Spacer()
-                        Text(viewModel.selectedTrayMetricsSummary)
-                            .font(.caption)
-                            .foregroundStyle(Color.accessibleSecondaryText)
-                            .lineLimit(1)
-                    }
-                }
-                .accessibilityHint("Shows metric visibility and ordering controls")
-
-                compactAppContent(availableWidth: availableWidth)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else {
-            HStack(alignment: .top, spacing: 12) {
-                sidebar
-                    .frame(width: sidebarWidth, alignment: .topLeading)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
-
-                appContentColumn
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-        }
-    }
-
-    @ViewBuilder
-    private func compactAppContent(availableWidth: CGFloat) -> some View {
-        if availableWidth < 620 {
-            ScrollView(.horizontal, showsIndicators: true) {
-                appContentColumn
-                    .frame(width: 620, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            appContentColumn
-        }
-    }
-
-    private var appContentColumn: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let inspection {
-                HistoryInspector(history: viewModel.history, selection: inspection,
-                                 color: historyColor(for: inspection.metric),
-                                 onSelect: { self.inspection = $0 }, returnLabel: updates.page.title, dismiss: { self.inspection = nil })
-            } else {
-                switch updates.page {
-                case .apps:
-                    appTableControls
-                    Divider()
-                    content(width: 620)
-                case .growth, .events:
-                    LoadDetailsView(model: viewModel, updates: updates) { inspection = $0 }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
@@ -504,9 +379,18 @@ struct MenuBarPopoverView: View {
 
             Spacer(minLength: 0)
 
-            if editMetrics {
-                Button("Done") { editMetrics = false }
-            } else if updates.page == .apps && inspection == nil {
+            if inspection != nil {
+                Button { inspection = nil } label: {
+                    Label(editMetrics ? "Editor" : updates.page.title, systemImage: "chevron.left")
+                        .labelStyle(.titleAndIcon)
+                        .frame(width: 104)
+                }
+                .help("Return to the previous view")
+            } else if editMetrics {
+                Button { editMetrics = false } label: {
+                    Text("Done").frame(width: 104)
+                }
+            } else if updates.page == .apps {
                 Button {
                     resetTableInteraction()
                     viewModel.toggleResourceRanking()
@@ -518,8 +402,10 @@ struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.bordered)
                 .help(ranked ? "Show all four resources" : "Compare apps by one resource")
-                Divider().frame(height: 17)
+            } else {
+                chartMenu.frame(width: 128)
             }
+            Divider().frame(height: 17)
             Menu {
                 Picker("Refresh every", selection: Binding(
                     get: { viewModel.highRefreshEnabled }, set: viewModel.setHighRefreshEnabled
@@ -535,9 +421,7 @@ struct MenuBarPopoverView: View {
                 }
                 if updates.page == .apps && inspection == nil && !editMetrics {
                     Button("Edit menu bar…") {
-                        viewModel.showOverview()
                         resetTableInteraction()
-                        updates.compactMetricsExpanded = true
                         editMetrics = true
                     }
                 }
@@ -561,404 +445,10 @@ struct MenuBarPopoverView: View {
             .buttonStyle(.plain)
             .font(.system(size: 16))
             .frame(width: 27, height: 28)
+            .keyboardShortcut(",", modifiers: .command)
             .help("Open settings")
             .accessibilityLabel("Open settings")
         }
-    }
-
-    private enum SummaryItem: Identifiable {
-        case metric(MenuBarViewModel.TrayMetric)
-        case externalDisks
-
-        var id: String {
-            switch self {
-            case .metric(let metric): "metric-\(metric.rawValue)"
-            case .externalDisks: "metric-external-disks"
-            }
-        }
-    }
-
-    private var summaryItems: [SummaryItem] {
-        viewModel.orderedTrayMetricsForPopover.flatMap { metric -> [SummaryItem] in
-            guard metric == .externalDisk else { return [.metric(metric)] }
-            return [.externalDisks]
-        }
-    }
-
-    private var sidebar: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Text("MENU BAR METRICS")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accessibleSecondaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
-
-                ForEach(summaryItems) { item in
-                    switch item {
-                    case .metric(let metric):
-                        sidebarMetricRow(
-                            color: historyColor(for: metric),
-                            label: metricTitle(for: metric),
-                            value: metricValue(for: metric),
-                            trayMetric: metric
-                        )
-                    case .externalDisks:
-                        externalDisksSection
-                    }
-                }
-            }
-            .padding(.vertical, 8)
-        }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.72), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        }
-    }
-
-    private var externalDisksSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            sidebarMetricRow(
-                color: .blue,
-                label: "External",
-                value: metricValue(for: .externalDisk),
-                trayMetric: .externalDisk
-            )
-
-            Group {
-                if viewModel.availableExternalDiskActivities.isEmpty {
-                    Text("No external disks connected")
-                        .font(.caption)
-                        .foregroundStyle(Color.accessibleSecondaryText)
-                        .padding(.leading, 26)
-                        .padding(.trailing, 10)
-                        .padding(.bottom, 7)
-                } else {
-                    ForEach(viewModel.availableExternalDiskActivities) { disk in
-                        externalDiskCompactRow(disk)
-                    }
-                }
-            }
-
-            Divider()
-                .padding(.leading, 22)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func sidebarMetricRow(
-        color: Color,
-        label: String,
-        value: String,
-        trayMetric: MenuBarViewModel.TrayMetric,
-        handlesReordering: Bool = true
-    ) -> some View {
-        let isEnabled = viewModel.trayMetricEnabled(trayMetric)
-        let isRequired = isEnabled && viewModel.selectedTrayMetrics.count == 1
-        let isHovered = hoveredTrayMetric == trayMetric
-        let isFocused = focusedTrayMetric == trayMetric
-
-        let button = Button {
-            viewModel.toggleTrayMetric(trayMetric)
-        } label: {
-            HStack(alignment: .center, spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isEnabled ? color : Color.secondary)
-                            .frame(width: 13, height: 24)
-
-                        Text(label)
-                            .font(.callout)
-                            .foregroundStyle(isEnabled ? Color.primary : Color.accessibleSecondaryText)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-
-                        Text(value)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(isEnabled ? Color.primary : Color.accessibleSecondaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.72)
-                    }
-
-                }
-                .padding(.leading, 9)
-                .padding(.trailing, 4)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, minHeight: 43, alignment: .leading)
-
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 43)
-                    .opacity(
-                        isHovered || isFocused || trayMetricDropPlacement?.targetMetric == trayMetric
-                            ? 0.78
-                            : 0.42
-                    )
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 43, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isRequired)
-        .focused($focusedTrayMetric, equals: trayMetric)
-        .frame(maxWidth: .infinity, minHeight: 43, alignment: .leading)
-        .background(
-            trayMetricDropPlacement?.targetMetric == trayMetric
-                ? Color.accentColor.opacity(0.13)
-                : (isHovered ? Color.primary.opacity(0.045) : Color.clear)
-        )
-        .overlay(alignment: .bottom) {
-            Divider()
-                .padding(.leading, 22)
-        }
-        .overlay(alignment: .top) {
-            if trayMetricDropPlacement == TrayMetricDropPlacement(
-                targetMetric: trayMetric,
-                edge: .before
-            ) {
-                trayMetricDropIndicator
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if trayMetricDropPlacement == TrayMetricDropPlacement(
-                targetMetric: trayMetric,
-                edge: .after
-            ) {
-                trayMetricDropIndicator
-            }
-        }
-        .overlay {
-            if isFocused {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(Color.accentColor, lineWidth: 2)
-                    .padding(2)
-                    .allowsHitTesting(false)
-            }
-        }
-        let row = button.help(
-            isRequired
-                ? "At least one metric must remain shown. Drag or use the menu to reorder."
-                : "Show or hide \(trayMetric.title). Drag or use the menu to reorder."
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(trayMetric.title) in menu bar")
-        .accessibilityValue("\(value), \(isEnabled ? (isRequired ? "shown and required" : "shown") : "hidden")")
-        .accessibilityHint(
-            isRequired
-                ? "At least one metric must remain shown. Use another metric or its menu to change the order."
-                : "Press to show or hide. Use accessibility actions to change its position."
-        )
-        .accessibilityActions {
-            if canMoveTrayMetric(trayMetric, direction: -1) {
-                Button("Move up") {
-                    moveTrayMetric(trayMetric, direction: -1)
-                }
-            }
-            if canMoveTrayMetric(trayMetric, direction: 1) {
-                Button("Move down") {
-                    moveTrayMetric(trayMetric, direction: 1)
-                }
-            }
-        }
-        .onMoveCommand { (direction: MoveCommandDirection) in
-            switch direction {
-            case .up:
-                moveTrayMetric(trayMetric, direction: -1)
-            case .down:
-                moveTrayMetric(trayMetric, direction: 1)
-            default:
-                break
-            }
-        }
-        .contextMenu {
-            Button("Move Up") {
-                moveTrayMetric(trayMetric, direction: -1)
-            }
-            .disabled(!canMoveTrayMetric(trayMetric, direction: -1))
-
-            Button("Move Down") {
-                moveTrayMetric(trayMetric, direction: 1)
-            }
-            .disabled(!canMoveTrayMetric(trayMetric, direction: 1))
-        }
-
-        return VStack(spacing: 0) {
-            trayMetricReorderable(row, metric: trayMetric, enabled: handlesReordering)
-            HistoryChart(metric: trayMetric, points: viewModel.history.series[trayMetric] ?? [],
-                         end: HistoryClock.now, color: color, selection: nil) { point in
-                inspection = HistorySelection(metric: trayMetric, point: point)
-                updates.compactMetricsExpanded = false
-            }
-            .frame(height: 21)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 3)
-        }
-    }
-
-    @ViewBuilder
-    private func trayMetricReorderable<Content: View>(
-        _ content: Content,
-        metric: MenuBarViewModel.TrayMetric,
-        enabled: Bool
-    ) -> some View {
-        if enabled {
-            content
-                .onHover { hovering in
-                    updateTrayMetricHover(metric, hovering: hovering)
-                }
-                .onDrag {
-                    beginTrayMetricDrag(metric)
-                } preview: {
-                    metricChipPreview(metric)
-                }
-                .onDrop(
-                    of: [.utf8PlainText],
-                    delegate: trayMetricDropDelegate(for: metric)
-                )
-        } else {
-            content
-        }
-    }
-
-    private func updateTrayMetricHover(
-        _ metric: MenuBarViewModel.TrayMetric,
-        hovering: Bool
-    ) {
-        if hovering {
-            hoveredTrayMetric = metric
-        } else if hoveredTrayMetric == metric {
-            hoveredTrayMetric = nil
-        }
-    }
-
-    private func beginTrayMetricDrag(
-        _ metric: MenuBarViewModel.TrayMetric
-    ) -> NSItemProvider {
-        draggedTrayMetric = metric
-        trayMetricDropPlacement = nil
-
-        return NSItemProvider(object: metric.rawValue as NSString)
-    }
-
-    private func trayMetricDropDelegate(
-        for targetMetric: MenuBarViewModel.TrayMetric
-    ) -> TrayMetricDropDelegate {
-        TrayMetricDropDelegate(
-            targetMetric: targetMetric,
-            targetHeight: 43,
-            draggedMetric: $draggedTrayMetric,
-            dropPlacement: $trayMetricDropPlacement,
-            animation: reduceMotion ? nil : .easeOut(duration: 0.12)
-        ) { sourceMetric, destinationMetric, edge in
-            viewModel.moveTrayMetric(
-                sourceMetric,
-                relativeTo: destinationMetric,
-                insertAfter: edge == .after
-            )
-        }
-    }
-
-    private func resetTrayMetricDragState() {
-        draggedTrayMetric = nil
-        trayMetricDropPlacement = nil
-    }
-
-    private func canMoveTrayMetric(
-        _ metric: MenuBarViewModel.TrayMetric,
-        direction: Int
-    ) -> Bool {
-        guard let index = viewModel.trayMetricOrder.firstIndex(of: metric) else { return false }
-        return viewModel.trayMetricOrder.indices.contains(index + direction)
-    }
-
-    private func moveTrayMetric(
-        _ metric: MenuBarViewModel.TrayMetric,
-        direction: Int
-    ) {
-        guard
-            let index = viewModel.trayMetricOrder.firstIndex(of: metric),
-            viewModel.trayMetricOrder.indices.contains(index + direction)
-        else {
-            return
-        }
-
-        let target = viewModel.trayMetricOrder[index + direction]
-        viewModel.moveTrayMetric(metric, relativeTo: target, insertAfter: direction > 0)
-    }
-
-    private var trayMetricDropIndicator: some View {
-        Capsule(style: .continuous)
-            .fill(Color.accentColor)
-            .frame(height: 2)
-            .padding(.horizontal, 8)
-            .shadow(color: Color.accentColor.opacity(0.3), radius: 1)
-            .accessibilityHidden(true)
-    }
-
-    private func externalDiskCompactRow(_ disk: ExternalDiskActivity) -> some View {
-        let isSelected = viewModel.externalDiskShownInMenuBar(disk)
-
-        return Button {
-            viewModel.setExternalDiskShownInMenuBar(disk, shown: !isSelected)
-        } label: {
-            HStack(spacing: 7) {
-                ZStack {
-                    Circle()
-                        .stroke(
-                            isSelected ? Color.blue.opacity(0.28) : Color.secondary.opacity(0.55),
-                            lineWidth: 1
-                        )
-                        .frame(width: 11, height: 11)
-                    Circle()
-                        .fill(isSelected ? Color.blue : Color.clear)
-                        .frame(width: 7, height: 7)
-                }
-                .frame(width: 13, height: 24)
-
-                Text(externalDiskChipTitle(disk))
-                    .font(.caption)
-                    .foregroundStyle(isSelected ? Color.primary : Color.accessibleSecondaryText)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-
-                Spacer(minLength: 0)
-
-                Text(viewModel.externalDiskRateText(for: disk))
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(isSelected ? Color.primary : Color.accessibleSecondaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focused($focusedExternalDiskID, equals: disk.id)
-        .padding(.leading, 25)
-        .padding(.trailing, 10)
-        .frame(maxWidth: .infinity, minHeight: 27)
-        .overlay {
-            if focusedExternalDiskID == disk.id {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(Color.accentColor, lineWidth: 2)
-                    .padding(.horizontal, 22)
-                    .allowsHitTesting(false)
-            }
-        }
-        .help("\(isSelected ? "Hide" : "Show") \(externalDiskChipTitle(disk)) in the menu bar")
-        .accessibilityLabel("\(externalDiskChipTitle(disk)) in menu bar")
-        .accessibilityValue("\(viewModel.externalDiskRateText(for: disk)), \(isSelected ? "shown" : "hidden")")
-    }
-
-    private func externalDiskChipTitle(_ disk: ExternalDiskActivity) -> String {
-        viewModel.externalDiskDisplayLabel(for: disk)
     }
 
     private var appTableControls: some View {
@@ -1110,14 +600,12 @@ struct MenuBarPopoverView: View {
             allSnapshots: snapshotLists.table
         )
         let totalCount = snapshotLists.table.count
-        let table = editMetrics ? nil : AppTablePresentation(
+        let table = AppTablePresentation(
             snapshotLists.table, metric: viewModel.rankingResource, width: width - tableScrollbarReserve
         )
 
         VStack(alignment: .leading, spacing: 3) {
-            if editMetrics {
-                appResourceTableHeader(visibleCount: snapshots.count, totalCount: totalCount)
-            } else if let table, !initialSamplePending {
+            if !initialSamplePending {
                 overviewHeader(snapshots.count, totalCount, table: table)
             }
 
@@ -1238,32 +726,6 @@ struct MenuBarPopoverView: View {
         ].joined(separator: "|")
     }
 
-    private func appResourceTableHeader(visibleCount: Int, totalCount: Int) -> some View {
-        let countText = visibleCount == totalCount
-            ? "\(totalCount)"
-            : "\(visibleCount) of \(totalCount)"
-
-        return HStack(spacing: 8) {
-            metricHeader(
-                "Applications · \(countText)",
-                width: AppResourceRow.columnWidths.application,
-                alignment: .leading,
-                sortOrder: .name
-            )
-
-            metricHeader("CPU", width: AppResourceRow.columnWidths.cpu, alignment: .trailing, sortOrder: .cpuRate)
-            metricHeader("Memory", width: AppResourceRow.columnWidths.ram, alignment: .trailing, sortOrder: .memoryRate)
-            metricHeader("Disk", width: AppResourceRow.columnWidths.disk, alignment: .trailing, sortOrder: .diskRate)
-            metricHeader("Network", width: AppResourceRow.columnWidths.network, alignment: .trailing, sortOrder: .networkRate)
-            Color.clear
-                .frame(width: AppResourceRow.columnWidths.kill, height: 1)
-        }
-        .frame(maxWidth: .infinity)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(minHeight: 18)
-        .padding(.trailing, tableScrollbarReserve)
-    }
-
     private func overviewHeader(_ visible: Int, _ total: Int, table: AppTablePresentation) -> some View {
         let count = visible == total ? String(total) : "\(visible) of \(total)"
         return HStack(spacing: 8) {
@@ -1292,7 +754,7 @@ struct MenuBarPopoverView: View {
         .background(Color.primary.opacity(0.047), in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func appResourceList(_ snapshots: [AppResourceSnapshot], scale: AppTablePresentation?) -> some View {
+    private func appResourceList(_ snapshots: [AppResourceSnapshot], scale: AppTablePresentation) -> some View {
         let isReordering = viewModel.displayedAppSortOrder == .custom
 
         // Only build rows in and near the viewport. Hundreds of off-screen
@@ -1334,7 +796,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     confirmTermination(of: snapshot)
                 }
-                .frame(minHeight: editMetrics ? 42 : 30)
+                .frame(minHeight: 30)
                 .background(
                     draggedAppKey == snapshot.orderKey ? Color.accentColor.opacity(0.12) : Color.clear
                 )
@@ -1511,30 +973,6 @@ struct MenuBarPopoverView: View {
         )
     }
 
-    private func metricChipPreview(_ metric: MenuBarViewModel.TrayMetric) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "line.3.horizontal")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(metric.title)
-                .font(.caption)
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func metricTitle(for metric: MenuBarViewModel.TrayMetric) -> String {
-        switch metric {
-        case .network: "Net"
-        case .cpu: "CPU"
-        case .cpuTemp: "Temp"
-        case .memory: "Memory"
-        case .disk: "Disk"
-        case .externalDisk: "External Disk"
-        }
-    }
-
     private func metricValue(for metric: MenuBarViewModel.TrayMetric) -> String {
         switch metric {
         case .network:
@@ -1555,20 +993,10 @@ struct MenuBarPopoverView: View {
     }
 
     private func historyColor(for metric: MenuBarViewModel.TrayMetric) -> Color {
-        switch metric {
-        case .network:
-            .cyan
-        case .cpu:
-            viewModel.cpuUsagePercent >= 85 ? .red : (viewModel.cpuUsagePercent >= 65 ? .orange : .blue)
-        case .cpuTemp:
-            (viewModel.cpuTemperatureCelsius ?? 0) >= 90 ? .red : ((viewModel.cpuTemperatureCelsius ?? 0) >= 75 ? .orange : .pink)
-        case .memory:
-            viewModel.memoryUsagePercent >= 90 ? .red : (viewModel.memoryUsagePercent >= 75 ? .orange : .green)
-        case .disk:
-            .purple
-        case .externalDisk:
-            .blue
+        if let resource = LoadMetric.allCases.first(where: { $0.graph == metric }) {
+            return resource.color(scheme)
         }
+        return metric == .cpuTemp ? .orange : .teal
     }
 
     private func confirmTermination(of snapshot: AppResourceSnapshot) {
@@ -1589,7 +1017,7 @@ struct MenuBarPopoverView: View {
 
 private struct AppResourceRow: View {
     let snapshot: AppResourceSnapshot
-    let scale: AppTablePresentation?
+    let scale: AppTablePresentation
     @Environment(\.colorScheme) private var colors
     let showsDragHandle: Bool
     let allowsTermination: Bool
@@ -1602,74 +1030,21 @@ private struct AppResourceRow: View {
     @State private var isHovered = false
     @FocusState private var isTerminateFocused: Bool
 
-    struct ColumnWidths {
-        // The table content is 606 pt wide after the popover sidebar and
-        // scrollbar reserve. Keeping every column explicit makes the header
-        // and rows share one grid even though the rows live in a ScrollView.
-        let application: CGFloat = 238
-        let cpu: CGFloat = 58
-        let ram: CGFloat = 72
-        let disk: CGFloat = 80
-        let network: CGFloat = 86
-        let kill: CGFloat = 32
-    }
-    static let columnWidths = ColumnWidths()
-
     private var canTerminate: Bool {
         snapshot.canTerminate && allowsTermination
     }
 
-    private static let byteFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .memory
-        formatter.isAdaptive = true
-        return formatter
-    }()
-
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             applicationCell
-                .frame(width: scale?.appWidth ?? Self.columnWidths.application, alignment: .leading)
+                .frame(width: scale.appWidth, alignment: .leading)
 
-            if let scale {
-                if let item = scale.metric {
-                    amount(item, scale, expanded: true)
-                } else {
-                    ForEach(LoadMetric.allCases, id: \.self) { item in
-                        amount(item, scale, expanded: false).frame(width: scale.metricWidth)
-                    }
-                }
+            if let item = scale.metric {
+                amount(item, scale, expanded: true)
             } else {
-                Text(cpuText)
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .lineLimit(1)
-                    .frame(width: Self.columnWidths.cpu, alignment: .trailing)
-                    .accessibilityLabel("CPU")
-                    .accessibilityValue(cpuText == "N/A" ? "Unavailable or warming up" : cpuText == "–" ? "No activity" : cpuText)
-                    .help("CPU usage; one fully used core is 100%. N/A means unavailable or warming up.")
-
-                Text(memoryText)
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(width: Self.columnWidths.ram, alignment: .trailing)
-                    .accessibilityLabel("Memory")
-                    .accessibilityValue(memoryText == "N/A" ? "Unavailable" : memoryText == "–" ? "Zero bytes reported" : memoryText)
-
-                Text(snapshot.availableMetrics.contains(.disk) ? Self.rateText(snapshot.diskBytesPerSecond) : "N/A")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                    .frame(width: Self.columnWidths.disk, alignment: .trailing)
-                    .accessibilityLabel("Disk")
-                    .accessibilityValue(
-                        !snapshot.availableMetrics.contains(.disk) ? "Unavailable or warming up" : snapshot.diskBytesPerSecond < 0.5
-                            ? "No activity"
-                            : ByteRateFormatter.string(for: snapshot.diskBytesPerSecond)
-                    )
-
-                networkCell
-                    .frame(width: Self.columnWidths.network, alignment: .trailing)
+                ForEach(LoadMetric.allCases, id: \.self) { item in
+                    amount(item, scale, expanded: false).frame(width: scale.metricWidth)
+                }
             }
 
             Group {
@@ -1707,7 +1082,7 @@ private struct AppResourceRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: scale == nil ? Self.columnWidths.kill : 24, alignment: .trailing)
+            .frame(width: 24, alignment: .trailing)
         }
         .frame(maxWidth: .infinity)
         .onHover { isHovered = $0 }
@@ -1849,65 +1224,6 @@ private struct AppResourceRow: View {
         }
     }
 
-    private var cpuText: String {
-        guard snapshot.availableMetrics.contains(.cpu) else { return "N/A" }
-        return snapshot.cpuUsagePercent < 0.05
-            ? "–"
-            : String(format: "%.1f%%", snapshot.cpuUsagePercent)
-    }
-
-    private var memoryText: String {
-        guard snapshot.availableMetrics.contains(.memory) else { return "N/A" }
-        return snapshot.ramBytes == 0
-            ? "–"
-            : Self.byteFormatter.string(fromByteCount: Int64(snapshot.ramBytes))
-    }
-
-    @ViewBuilder
-    private var networkCell: some View {
-        if snapshot.hasPartialNetwork {
-            Text("≥" + ByteRateFormatter.string(for: snapshot.networkBytesPerSecond))
-                .font(.caption.weight(.medium).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .help("Combined traffic for measured processes only")
-                .accessibilityLabel("Partial network estimate")
-                .accessibilityValue(ByteRateFormatter.string(for: snapshot.networkBytesPerSecond))
-        } else if !snapshot.availableMetrics.contains(.network) {
-            Text("N/A")
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(Color.accessibleSecondaryText)
-                .accessibilityLabel("Network")
-                .accessibilityValue("Unavailable or warming up")
-        } else if snapshot.networkBytesPerSecond < 0.5 {
-            Text("–")
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(Color.accessibleSecondaryText)
-                .accessibilityLabel("Network")
-                .accessibilityValue("No activity")
-        } else {
-            VStack(alignment: .trailing, spacing: 1) {
-                Text("↓ \(Self.rateText(snapshot.downloadBytesPerSecond))")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                Text("↑ \(Self.rateText(snapshot.uploadBytesPerSecond))")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Network")
-            .accessibilityValue(
-                "Download \(ByteRateFormatter.string(for: snapshot.downloadBytesPerSecond)), "
-                    + "upload \(ByteRateFormatter.string(for: snapshot.uploadBytesPerSecond))"
-            )
-        }
-    }
-
-    private static func rateText(_ bytesPerSecond: Double) -> String {
-        bytesPerSecond < 0.5 ? "–" : ByteRateFormatter.string(for: bytesPerSecond)
-    }
 }
 
 extension LoadMetric {

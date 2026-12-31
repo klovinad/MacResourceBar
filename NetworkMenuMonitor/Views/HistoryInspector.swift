@@ -105,91 +105,122 @@ struct HistoryInspector: View {
     let selection: HistorySelection
     let color: Color
     let onSelect: (HistorySelection) -> Void
-    let returnLabel: String
-    let dismiss: () -> Void
-
     var body: some View {
         let metric = selection.metric
         let points = history.series[metric] ?? []
         let end = HistoryClock.now
         let time = selection.point.time
         let selected = points.last { $0.time == time } ?? selection.point
-        let displayTime = selected.wallTime
+        let inWindow = time <= end && end.timeIntervalSince(time) <= ResourceHistory.duration
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("\(metric.title) history").font(.headline)
+                HStack(spacing: 10) {
+                    Text("\(metric.title) history")
+                        .font(.headline)
+                    if inWindow {
+                        Text(Self.format(selected.reading, metric: metric))
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                        Text(selected.wallTime, format: .dateTime.hour().minute().second())
+                            .monospacedDigit()
+                            .foregroundStyle(Color.accessibleSecondaryText)
+                    }
                     Spacer()
-                    Button(returnLabel, action: dismiss)
-                        .controlSize(.small)
+                    Button("Peak") {
+                        if let peak = HistoryPlot(points: points, end: end).peak {
+                            onSelect(HistorySelection(metric: metric, point: peak))
+                        }
+                    }
+                    stepButton(points, earlier: true)
+                    stepButton(points, earlier: false)
                 }
-                HistoryChart(metric: metric, points: points, end: end, color: color, selection: time) {
+                .controlSize(.small)
+                HistoryChart(metric: metric, points: points, end: end, color: color,
+                             selection: time, showsArea: true) {
                     onSelect(HistorySelection(metric: metric, point: $0))
                 }
-                .frame(height: 85)
-                // A native time control also lets keyboard and VoiceOver users
-                // seek directly across a graph containing hundreds of samples.
-                Slider(value: Binding(
-                    get: { min(max(time.timeIntervalSince(end) + ResourceHistory.duration, 0), ResourceHistory.duration) },
-                    set: { seconds in
-                        let target = end.addingTimeInterval(seconds - ResourceHistory.duration)
-                        let plot = HistoryPlot(points: points, end: end)
-                        let point = plot.pick(x: seconds, width: ResourceHistory.duration)
-                            ?? HistoryPoint(time: target, cadence: 1, reading: .unavailable,
-                                            wallTime: Date().addingTimeInterval(target.timeIntervalSince(end)))
-                        onSelect(HistorySelection(metric: metric, point: point))
-                    }
-                ), in: 0...ResourceHistory.duration, step: 1) {
-                    Text("Sample time")
-                }
-                .labelsHidden()
-                .accessibilityLabel("Sample time")
-                .accessibilityValue(displayTime.formatted(date: .omitted, time: .standard))
-                HStack {
-                    Text("−15 min")
-                    Spacer()
-                    Text("Now")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                if time <= end && end.timeIntervalSince(time) <= ResourceHistory.duration {
-                    HStack {
-                        Text(displayTime, format: .dateTime.hour().minute().second())
-                            .font(.title3.weight(.semibold).monospacedDigit())
-                        Spacer()
-                        Button("Peak") {
-                            if let peak = HistoryPlot(points: points, end: end).peak {
-                                onSelect(HistorySelection(metric: metric, point: peak))
+                .frame(height: 92)
+                timeline(points, end: end, selected: selected)
+                Divider()
+                if inWindow {
+                    HStack(alignment: .top, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("System at this time").font(.headline)
+                            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 5) {
+                                ForEach(MenuBarViewModel.TrayMetric.allCases) { item in
+                                    if item != metric {
+                                        GridRow {
+                                            Text(item.title).foregroundStyle(Color.accessibleSecondaryText)
+                                            Text(Self.format(history.reading(for: item, at: time), metric: item))
+                                                .monospacedDigit().gridColumnAlignment(.trailing)
+                                        }
+                                    }
+                                }
                             }
+                            .font(.callout)
                         }
-                        stepButton(points, earlier: true)
-                        stepButton(points, earlier: false)
-                    }
-                    .controlSize(.small)
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
-                        ForEach(MenuBarViewModel.TrayMetric.allCases) { item in
-                            GridRow {
-                                Text(item.title)
-                                let reading = item == metric ? selected.reading : history.reading(for: item, at: time)
-                                Text(Self.format(reading, metric: item))
-                                    .monospacedDigit().fontWeight(item == metric ? .semibold : .regular)
-                            }
+                        .frame(minWidth: 204, alignment: .leading)
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(showsApps ? "Application activity" : "Measurement").font(.headline)
+                            Text(attribution).font(.callout).lineSpacing(5).textSelection(.enabled)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Divider()
-                    Text(attribution).font(.callout).textSelection(.enabled)
                 } else {
                     Text("This sample has left the 15-minute window. Select another point.")
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var showsApps: Bool {
+        LoadMetric.allCases.contains { $0.graph == selection.metric }
+    }
+
+    private func timeline(_ points: [HistoryPoint], end: Date, selected: HistoryPoint) -> some View {
+        let duration = ResourceHistory.duration
+        return VStack(spacing: 2) {
+            Slider(value: Binding(
+                get: { min(max(selected.time.timeIntervalSince(end) + duration, 0), duration) },
+                set: { seconds in
+                    let target = end.addingTimeInterval(seconds - duration)
+                    let point = HistoryPlot(points: points, end: end).pick(x: seconds, width: duration)
+                        ?? HistoryPoint(time: target, cadence: 1, reading: .unavailable,
+                                        wallTime: Date().addingTimeInterval(target.timeIntervalSince(end)))
+                    onSelect(HistorySelection(metric: selection.metric, point: point))
+                }
+            ), in: 0...duration) {
+                Text("Sample time")
+            }
+            .labelsHidden()
+            .tint(color)
+            .accessibilityLabel("Sample time")
+            .accessibilityValue(selected.wallTime.formatted(date: .omitted, time: .standard))
+            .accessibilityAdjustableAction { direction in
+                if let point = adjacentSample(points, earlier: direction == .decrement) {
+                    onSelect(HistorySelection(metric: selection.metric, point: point))
+                }
+            }
+            HStack {
+                Text("−15 min")
+                Spacer()
+                Text("Now")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Color.accessibleSecondaryText)
+    }
+
+    private func adjacentSample(_ points: [HistoryPoint], earlier: Bool) -> HistoryPoint? {
+        let time = selection.point.time
+        return earlier ? points.last(where: { $0.time < time }) : points.first(where: { $0.time > time })
     }
 
     private func stepButton(_ points: [HistoryPoint], earlier: Bool) -> some View {
-        let time = selection.point.time
-        let next = earlier ? points.last(where: { $0.time < time }) : points.first(where: { $0.time > time })
+        let next = adjacentSample(points, earlier: earlier)
         return Button {
             if let next { onSelect(HistorySelection(metric: selection.metric, point: next)) }
         } label: {
@@ -230,7 +261,7 @@ struct HistoryInspector: View {
         case .warmingUp: return "Warming up"
         case .measured(let value):
             switch metric {
-            case .cpu, .memory: return String(format: "%.1f%%", value)
+            case .cpu, .memory: return value.formatted(.number.precision(.fractionLength(1))) + "%"
             case .cpuTemp: return String(format: "%.1f °C", value)
             case .network, .disk, .externalDisk: return ByteRateFormatter.string(for: value)
             }

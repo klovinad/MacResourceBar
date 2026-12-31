@@ -44,9 +44,10 @@ extension LoadMetric {
 struct LoadDetailsView: View {
     let model: MenuBarViewModel
     @ObservedObject var updates: PopoverUpdateRelay
+    @Environment(\.colorScheme) private var scheme
     private var page: LoadPage { updates.page }
     let inspect: (HistorySelection) -> Void
-    @State private var seconds = 60
+    private var seconds: Int { updates.comparisonSeconds }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -54,7 +55,7 @@ struct LoadDetailsView: View {
                 Text(page == .growth ? "Largest increases" : "Last 15 minutes").font(.headline)
                 Spacer()
                 if page == .growth {
-                    Picker("Compare with", selection: $seconds) {
+                    Picker("Compare with", selection: $updates.comparisonSeconds) {
                         ForEach([60, 300, 900], id: \.self) { time in
                             Text("\(time / 60) min").tag(time)
                         }
@@ -93,6 +94,7 @@ struct LoadDetailsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Label(metric.title, systemImage: metric.symbol)
+                                .foregroundStyle(metric.ink(scheme))
                                 .font(.callout.weight(.semibold))
                             Spacer()
                             if metric == .cpu {
@@ -162,7 +164,7 @@ struct LoadDetailsView: View {
         let row = HStack(spacing: 10) {
                 Text(event.wallTime, format: .dateTime.hour().minute().second())
                     .font(.caption.monospacedDigit()).foregroundStyle(Color.accessibleSecondaryText)
-                Image(systemName: metric.symbol).frame(width: 18).accessibilityHidden(true)
+                Image(systemName: metric.symbol).foregroundStyle(metric.ink(scheme)).frame(width: 18).accessibilityHidden(true)
                 Text(label).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text(value).fontWeight(.medium).monospacedDigit()
