@@ -39,7 +39,7 @@ Search, filter or sort the app table. Memory thresholds use bytes. Disk and netw
 
 ## Menu Bar Styles
 
-Choose a style in the dashboard header or **Settings → Menu Bar**. The choice survives a relaunch. The three two-line layouts use fixed-width columns.
+Choose a style in the dashboard header or **Settings**. Select the metrics to show, then drag them into order. The preview changes immediately. Your choices persist across launches. The three two-line layouts use fixed-width columns.
 
 | Style | Actual menu bar |
 | --- | --- |
@@ -49,7 +49,7 @@ Choose a style in the dashboard header or **Settings → Menu Bar**. The choice 
 
 **Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T mean bytes / KB / MB / GB / TB per second.
 
-![Menu Bar settings with the selected style, live preview and metric selection](Docs/macresourcebar-settings.png)
+![Settings with a live menu bar preview, metric checkboxes, launch at login and refresh interval](Docs/macresourcebar-settings.png)
 
 ## Build And Run
 

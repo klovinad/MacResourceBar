@@ -446,6 +446,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func resizeSettings(height: CGFloat) {
+        guard let window = settingsWindow, let content = window.contentView else { return }
+        var frame = window.frame
+        let delta = height - content.bounds.height
+        guard abs(delta) >= 1 else { return }
+        frame.origin.y -= delta
+        frame.size.height += delta
+        if let screen = window.screen {
+            frame.size.height = min(screen.visibleFrame.height, frame.height)
+            frame.origin.y = max(screen.visibleFrame.minY, min(frame.minY, screen.visibleFrame.maxY - frame.height))
+        }
+        window.setFrame(frame, display: true)
+    }
+
     private func showSettingsWindow() {
         if panelVisible {
             panel?.close()
@@ -458,14 +472,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
 
-        let controller = NSHostingController(rootView: SettingsView(viewModel: viewModel))
+        let controller = NSHostingController(rootView: SettingsView(viewModel: viewModel) { [weak self] height in
+            self?.resizeSettings(height: height)
+        })
         let window = NSWindow(contentViewController: controller)
         window.title = "MacResourceBar Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.setContentSize(NSSize(width: 520, height: 560))
-        window.minSize = NSSize(width: 500, height: 520)
+        window.setContentSize(SettingsView.size)
+        window.contentMinSize = SettingsView.size
         window.center()
         settingsWindow = window
         viewModel.setSettingsVisible(true)
