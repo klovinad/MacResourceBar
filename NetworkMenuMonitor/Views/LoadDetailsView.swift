@@ -12,7 +12,7 @@ enum LoadPage: String, CaseIterable {
     }
 }
 
-private extension LoadMetric {
+extension LoadMetric {
     var title: String {
         switch self {
         case .cpu: "CPU"

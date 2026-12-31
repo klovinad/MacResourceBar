@@ -146,6 +146,197 @@ struct MenuBarPopoverView: View {
 
     private let tableScrollbarReserve: CGFloat = 14
     private let sidebarWidth: CGFloat = 200
+    @State private var editMetrics = false
+    @State private var filterOpen = false
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var searchFocus: Bool
+
+    private var ranked: Bool { viewModel.rankingResource != nil }
+    private var selectedResource: LoadMetric { viewModel.rankingResource ?? .cpu }
+
+    private func resetTableInteraction() {
+        lockedAppOrder = nil
+        focusedAppControlKey = nil
+        draggedAppKey = nil
+        isAppTableHovered = false
+    }
+
+    private func showPeak(_ item: MenuBarViewModel.TrayMetric) {
+        let series = viewModel.history.series[item] ?? []
+        if let point = HistoryPlot(points: series, end: HistoryClock.now).peak ?? series.last {
+            inspection = HistorySelection(metric: item, point: point)
+        }
+    }
+
+    private var initialSamplePending: Bool {
+        viewModel.appSnapshots.isEmpty && !viewModel.cpuMetricIsAvailable && !viewModel.memoryMetricIsAvailable
+            && viewModel.networkTotalsLastUpdatedAt == nil && viewModel.visiblePerAppStatusMessage == nil
+            && viewModel.networkTotalsStatusMessage == nil
+    }
+
+    private func readout(_ item: LoadMetric) -> (String, String) {
+        let value = metricValue(for: item.graph)
+        if value == "N/A" { return ("—", "") }
+        if value.hasSuffix("%") { return (String(value.dropLast()), "%") }
+        let parts = value.split(separator: " ", maxSplits: 1)
+        return (String(parts.first ?? ""), parts.count == 2 ? String(parts[1]) : "")
+    }
+
+    @ViewBuilder private func summaryDetail(_ item: LoadMetric) -> some View {
+        switch item {
+        case .cpu:
+            HStack(spacing: 12) {
+                Button { showPeak(.cpuTemp) } label: {
+                    HStack(spacing: 3) { Image(systemName: "thermometer.medium"); Text(viewModel.formattedCPUTemperature) }
+                }.help("CPU temperature history")
+            }
+        case .memory:
+            if viewModel.memoryMetricIsAvailable {
+                Text("Pressure: " + viewModel.memoryPressureLabel)
+            } else { Text("No pressure reading") }
+        case .disk:
+            Text(viewModel.formattedDiskActivity == "N/A" ? "No disk reading" : "Internal disk")
+        case .network:
+            if viewModel.networkTotalsLastUpdatedAt != nil {
+                HStack(spacing: 12) {
+                    Text("↓ " + ByteRateFormatter.string(for: viewModel.totalDownloadBytesPerSecond))
+                    Text("↑ " + ByteRateFormatter.string(for: viewModel.totalUploadBytesPerSecond))
+                }
+            } else { Text("No network reading") }
+        }
+    }
+
+    private func instrument(_ item: LoadMetric) -> some View {
+        let color = item.color(scheme)
+        let active = ranked && item == selectedResource
+        let stats = readout(item)
+        let points = viewModel.history.series[item.graph] ?? []
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if ranked {
+                    resetTableInteraction()
+                    viewModel.selectRankingResource(item)
+                } else {
+                    showPeak(item.graph)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: item.symbol).foregroundStyle(color).frame(width: 16)
+                        Text(item.graph.title).font(.body.weight(.medium))
+                        Spacer()
+                        if active {
+                            Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(color)
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: stats.1 == "%" ? 2 : 5) {
+                        Text(stats.0).font(.system(size: 26, weight: .semibold)).monospacedDigit()
+                        Text(stats.1).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.accessibleSecondaryText)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!ranked && points.isEmpty)
+            .help((ranked ? "Rank apps by " : "Show peak for ") + item.graph.title)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityLabel((ranked ? "Rank by " : "Show peak for ") + item.graph.title)
+            .accessibilityValue(metricValue(for: item.graph))
+            if points.isEmpty {
+                Rectangle().fill(Color.primary.opacity(0.13)).frame(height: 1)
+                    .frame(height: 35)
+            } else {
+                HistoryChart(metric: item.graph, points: points, end: HistoryClock.now, color: color,
+                             selection: nil, showsArea: true) { point in
+                    inspection = HistorySelection(metric: item.graph, point: point)
+                }
+                .frame(height: 35)
+            }
+            summaryDetail(item)
+                .opacity(initialSamplePending ? 0 : 1)
+                .allowsHitTesting(!initialSamplePending)
+                .accessibilityHidden(initialSamplePending)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Color.accessibleSecondaryText)
+                .buttonStyle(.plain)
+                .lineLimit(1).minimumScaleFactor(0.86)
+                .frame(height: 16)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(active ? color.opacity(scheme == .dark ? 0.18 : 0.085) : .clear,
+                    in: RoundedRectangle(cornerRadius: 9))
+        .overlay(alignment: .bottom) {
+            if active { Capsule().fill(color).frame(height: 3).padding(.horizontal, 10) }
+        }
+    }
+
+    private var instrumentStrip: some View {
+        HStack(alignment: .center, spacing: 0) {
+            ForEach(LoadMetric.allCases, id: \.self) { item in
+                if item != .cpu { Divider().frame(height: 90) }
+                instrument(item)
+            }
+        }
+        .background(Color.primary.opacity(scheme == .dark ? 0.047 : 0.025), in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private var chartMenu: some View {
+        Menu {
+            ForEach(viewModel.orderedTrayMetricsForPopover) { item in
+                Button(item.title) { showPeak(item) }.disabled(viewModel.history.series[item]?.isEmpty != false)
+            }
+        } label: {
+            Label("15 min", systemImage: "clock")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Inspect the last 15 minutes")
+        .accessibilityLabel("System history, 15 minutes")
+    }
+
+    private var summaryFooter: some View {
+        HStack(spacing: 13) {
+            chartMenu
+            Text("100% CPU = 1 core")
+            Spacer(minLength: 0)
+            if !viewModel.externalDiskActivities.isEmpty {
+                Button { showPeak(.externalDisk) } label: {
+                    Label(viewModel.formattedExternalDiskActivity, systemImage: "externaldrive")
+                }.help("External disks")
+            }
+            if ranked {
+                Text("Full bar = highest measured usage by one app")
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "circle.fill").font(.system(size: 6))
+                    Text("Highest in column")
+                }
+                Divider().frame(height: 12)
+                Text("Network estimate  ↓ + ↑")
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .padding(.horizontal, 6)
+        .font(.callout)
+        .foregroundStyle(Color.accessibleSecondaryText)
+        .controlSize(.small)
+    }
+
+    private func appsLayout(width: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            instrumentStrip
+            appTableControls
+            content(width: width)
+            Divider()
+            summaryFooter
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -176,18 +367,25 @@ struct MenuBarPopoverView: View {
         }
         .onDisappear {
             inspection = nil
+            viewModel.showOverview()
+            editMetrics = false
+            filterOpen = false
             updates.page = .apps
             resetTrayMetricDragState()
             hoveredTrayMetric = nil
-            isAppTableHovered = false
-            lockedAppOrder = nil
-            focusedAppControlKey = nil
+            resetTableInteraction()
         }
     }
 
     @ViewBuilder
     private func mainLayout(isCompact: Bool, availableWidth: CGFloat) -> some View {
-        if isCompact {
+        if updates.page == .apps && inspection == nil && !editMetrics {
+            if availableWidth >= 620 {
+                appsLayout(width: availableWidth)
+            } else {
+                ScrollView(.horizontal) { appsLayout(width: 620).frame(width: 620) }
+            }
+        } else if isCompact {
             VStack(alignment: .leading, spacing: 8) {
                 DisclosureGroup(isExpanded: $updates.compactMetricsExpanded) {
                     sidebar
@@ -245,7 +443,7 @@ struct MenuBarPopoverView: View {
                 case .apps:
                     appTableControls
                     Divider()
-                    content
+                    content(width: 620)
                 case .growth, .events:
                     LoadDetailsView(model: viewModel, updates: updates) { inspection = $0 }
                 }
@@ -255,7 +453,7 @@ struct MenuBarPopoverView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 9) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(Color.accentColor.gradient)
@@ -263,23 +461,23 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
             }
-            .frame(width: 34, height: 34)
+            .frame(width: 32, height: 32)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("MacResourceBar")
-                    .font(.headline)
+                    .font(.system(size: 14, weight: .semibold))
 
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(viewModel.monitoringHasIssue ? Color.orange : Color.green)
+                        .fill(initialSamplePending ? Color.secondary : (viewModel.monitoringHasIssue ? Color.orange : Color.green))
                         .frame(width: 6, height: 6)
-                    Text(viewModel.monitoringStatusSummary)
+                    Text(initialSamplePending ? "Waiting for readings" : viewModel.monitoringStatusSummary)
                         .font(.caption)
                         .foregroundStyle(Color.accessibleSecondaryText)
                 }
                 .help(viewModel.monitoringIssueDetails)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(viewModel.monitoringStatusSummary)
+                .accessibilityLabel(initialSamplePending ? "Waiting for readings" : viewModel.monitoringStatusSummary)
                 .accessibilityValue(viewModel.monitoringIssueDetails)
             }
 
@@ -287,7 +485,13 @@ struct MenuBarPopoverView: View {
 
             Picker("View", selection: Binding(
                 get: { updates.page },
-                set: { inspection = nil; updates.page = $0 }
+                set: {
+                    inspection = nil
+                    editMetrics = false
+                    resetTableInteraction()
+                    viewModel.showOverview()
+                    updates.page = $0
+                }
             )) {
                 ForEach(LoadPage.allCases, id: \.self) { page in
                     Text(page.title).tag(page)
@@ -295,48 +499,69 @@ struct MenuBarPopoverView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .controlSize(.small)
-            .frame(maxWidth: 228)
+            .frame(minWidth: 188, idealWidth: 252, maxWidth: 252)
             .accessibilityLabel("View")
 
-            Picker("Menu bar style", selection: Binding(
-                get: { viewModel.menuBarLabelStyle },
-                set: { viewModel.setMenuBarLabelStyle($0) }
-            )) {
-                ForEach(MenuBarViewModel.MenuBarLabelStyle.allCases) { style in
-                    Text(style.label).tag(style)
+            Spacer(minLength: 0)
+
+            if editMetrics {
+                Button("Done") { editMetrics = false }
+            } else if updates.page == .apps && inspection == nil {
+                Button {
+                    resetTableInteraction()
+                    viewModel.toggleResourceRanking()
+                } label: {
+                    Label(ranked ? "Overview" : "By resource",
+                          systemImage: ranked ? "tablecells" : "chart.bar.xaxis")
+                        .labelStyle(.titleAndIcon)
+                        .frame(width: 104)
+                }
+                .buttonStyle(.bordered)
+                .help(ranked ? "Show all four resources" : "Compare apps by one resource")
+                Divider().frame(height: 17)
+            }
+            Menu {
+                Picker("Refresh every", selection: Binding(
+                    get: { viewModel.highRefreshEnabled }, set: viewModel.setHighRefreshEnabled
+                )) { Text("1 second").tag(true); Text("10 seconds").tag(false) }
+                .pickerStyle(.inline)
+                Divider()
+                Picker("Menu bar style", selection: Binding(
+                    get: { viewModel.menuBarLabelStyle }, set: viewModel.setMenuBarLabelStyle
+                )) {
+                    ForEach(MenuBarViewModel.MenuBarLabelStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                if updates.page == .apps && inspection == nil && !editMetrics {
+                    Button("Edit menu bar…") {
+                        viewModel.showOverview()
+                        resetTableInteraction()
+                        updates.compactMetricsExpanded = true
+                        editMetrics = true
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.clockwise")
+                    Text(viewModel.highRefreshEnabled ? "1 s" : "10 s").monospacedDigit()
                 }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 164)
-            .help(viewModel.menuBarLabelStyle.helpText)
-            .accessibilityLabel("Menu bar style")
-            .onMoveCommand(perform: viewModel.moveMenuBarLabelStyle)
-
-            Picker("Refresh rate", selection: Binding(
-                get: { viewModel.highRefreshEnabled },
-                set: { viewModel.setHighRefreshEnabled($0) }
-            )) {
-                Text("1 s").tag(true)
-                Text("10 s").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 100)
-            .help("Refresh system and application metrics every 1 or 10 seconds")
-            .accessibilityLabel("Refresh rate")
+            .fixedSize()
+            .menuStyle(.borderlessButton)
+            .help("Refresh interval and menu bar settings")
+            .accessibilityLabel("Refresh interval")
+            .accessibilityValue(viewModel.highRefreshEnabled ? "1 second" : "10 seconds")
 
             Button {
                 NotificationCenter.default.post(name: .networkMenuMonitorOpenSettings, object: nil)
             } label: {
                 Image(systemName: "gearshape")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Menu bar labels, refresh rate and settings")
+            .buttonStyle(.plain)
+            .font(.system(size: 16))
+            .frame(width: 27, height: 28)
+            .help("Open settings")
             .accessibilityLabel("Open settings")
         }
     }
@@ -737,83 +962,59 @@ struct MenuBarPopoverView: View {
     }
 
     private var appTableControls: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                TextField(
-                    "",
-                    text: Binding(
-                        get: { viewModel.appSearchText },
-                        set: { viewModel.setAppSearchText($0) }
-                    )
-                )
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 180)
-                .overlay(alignment: .leading) {
-                    if viewModel.appSearchText.isEmpty {
-                        Text("Search applications")
-                            .foregroundStyle(Color.accessibleSecondaryText)
-                            .padding(.leading, 7)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+        let filtered = viewModel.appResourceFilter != .all || viewModel.showHelperProcesses
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Color.accessibleSecondaryText)
+                    TextField("Search applications", text: Binding(get: { viewModel.appSearchText }, set: viewModel.setAppSearchText))
+                        .textFieldStyle(.plain)
+                        .focused($searchFocus)
+                        .accessibilityLabel("Search applications")
+                    if !viewModel.appSearchText.isEmpty {
+                        Button { viewModel.setAppSearchText("") } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
                     }
                 }
-                .accessibilityLabel("Search applications")
-
-                HStack(spacing: 5) {
-                    Text("Show")
-                        .font(.caption)
-                        .foregroundStyle(Color.accessibleSecondaryText)
-
-                    Picker("Applications", selection: Binding(
-                        get: { viewModel.usesActivityFilter && viewModel.activeAppsOnly },
-                        set: { viewModel.setActiveAppsOnly($0) }
-                    )) {
-                        Text("All").tag(false)
-                        Text("Active").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 112)
-                    .disabled(!viewModel.usesActivityFilter)
-                    .help(viewModel.usesActivityFilter
-                          ? "Show all applications or only applications with current activity"
-                          : "Search and memory sorting include idle applications. Minimum still applies.")
-                }
-
-                Menu {
-                    Toggle("List helper processes separately", isOn: Binding(
-                        get: { viewModel.showHelperProcesses },
-                        set: { viewModel.setShowHelperProcesses($0) }
-                    ))
-
-                    Divider()
-
-                    Button("Reset filters") {
-                        viewModel.resetAppFilters()
-                    }
-                    .disabled(!hasActiveAppFilters)
-                } label: {
-                    Image(systemName: viewModel.showHelperProcesses ? "slider.horizontal.3.circle.fill" : "slider.horizontal.3")
-                        .foregroundStyle(viewModel.showHelperProcesses ? Color.accentColor : Color.primary)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 28)
-                .help("Table options")
-                .accessibilityLabel("Table options")
-                .accessibilityValue(viewModel.showHelperProcesses ? "Helper processes listed separately" : "Related processes grouped")
-            }
-
-            HStack(spacing: 12) {
-                resourceFilterControl
+                .padding(.horizontal, 8).frame(minWidth: 170, minHeight: 28)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                .overlay { RoundedRectangle(cornerRadius: 7).stroke(searchFocus ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: searchFocus ? 2 : 1) }
+                Picker("Applications", selection: Binding(
+                    get: { viewModel.usesActivityFilter && viewModel.activeAppsOnly }, set: viewModel.setActiveAppsOnly
+                )) { Text("All").tag(false); Text("Active").tag(true) }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 115)
+                .disabled(!viewModel.usesActivityFilter)
+                .help(viewModel.usesActivityFilter ? "Show all or active applications" : "Search and memory sorting include idle applications")
                 sortControl
-                if viewModel.appResourceFilter != .all {
-                    thresholdControl
+                Button { filterOpen.toggle() } label: {
+                    Label("Filter", systemImage: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(filtered ? Color.accentColor : Color.primary)
                 }
-                Spacer(minLength: 0)
+                .accessibilityValue(filterOpen ? "Expanded" : "Collapsed")
             }
-        }
-        .controlSize(.small)
+            if filterOpen {
+                HStack(spacing: 12) {
+                    resourceFilterControl
+                    if viewModel.appResourceFilter != .all { thresholdControl }
+                    Toggle("Show helpers", isOn: Binding(
+                        get: { viewModel.showHelperProcesses }, set: viewModel.setShowHelperProcesses
+                    ))
+                    Spacer(minLength: 0)
+                    Button("Reset") { viewModel.resetAppFilters() }.disabled(!hasActiveAppFilters)
+                    Button("Done") { filterOpen = false }
+                }.controlSize(.small)
+            } else if filtered {
+                HStack {
+                    if viewModel.appResourceFilter != .all {
+                        Text(viewModel.appResourceFilter.label)
+                        if viewModel.appDisplayThresholdBytesPerSecond > 0 { Text("≥ " + thresholdLabel(for: viewModel.appDisplayThresholdBytesPerSecond)) }
+                    }
+                    if viewModel.showHelperProcesses { Text("Including helpers") }
+                    Spacer()
+                    Button("Reset filters") { viewModel.resetAppFilters() }.buttonStyle(.link)
+                }.font(.caption)
+            }
+        }.controlSize(.regular)
     }
 
     private var resourceFilterControl: some View {
@@ -843,12 +1044,25 @@ struct MenuBarPopoverView: View {
                 .foregroundStyle(Color.accessibleSecondaryText)
 
             Picker("Sort", selection: Binding(
-                get: { viewModel.appSortOrder },
-                set: { viewModel.setAppSortOrder($0) }
+                get: { viewModel.displayedAppSortOrder },
+                set: { order in
+                    resetTableInteraction()
+                    if !ranked {
+                        viewModel.setAppSortOrder(order)
+                    } else if let resource = LoadMetric.allCases.first(where: { $0.sort == order }) {
+                        viewModel.selectRankingResource(resource)
+                    }
+                }
             )) {
-                ForEach(MenuBarViewModel.AppSortOrder.allCases, id: \.self) { order in
-                    Text(order.label).tag(order)
-                        .disabled(viewModel.showHelperProcesses && order == .custom)
+                if ranked {
+                    ForEach(LoadMetric.allCases, id: \.self) { resource in
+                        Text(resource.title).tag(resource.sort)
+                    }
+                } else {
+                    ForEach(MenuBarViewModel.AppSortOrder.allCases, id: \.self) { order in
+                        Text(order.label).tag(order)
+                            .disabled(viewModel.showHelperProcesses && order == .custom)
+                    }
                 }
             }
             .labelsHidden()
@@ -888,7 +1102,7 @@ struct MenuBarPopoverView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(width: CGFloat) -> some View {
         let snapshotLists = viewModel.appSnapshotLists
         let liveSnapshots = snapshotLists.filtered
         let snapshots = interactionOrderedSnapshots(
@@ -896,9 +1110,16 @@ struct MenuBarPopoverView: View {
             allSnapshots: snapshotLists.table
         )
         let totalCount = snapshotLists.table.count
+        let table = editMetrics ? nil : AppTablePresentation(
+            snapshotLists.table, metric: viewModel.rankingResource, width: width - tableScrollbarReserve
+        )
 
-        VStack(alignment: .leading, spacing: 8) {
-            appResourceTableHeader(visibleCount: snapshots.count, totalCount: totalCount)
+        VStack(alignment: .leading, spacing: 3) {
+            if editMetrics {
+                appResourceTableHeader(visibleCount: snapshots.count, totalCount: totalCount)
+            } else if let table, !initialSamplePending {
+                overviewHeader(snapshots.count, totalCount, table: table)
+            }
 
             if let message = viewModel.visiblePerAppStatusMessage {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -940,7 +1161,7 @@ struct MenuBarPopoverView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
-                        appResourceList(snapshots)
+                        appResourceList(snapshots, scale: table)
                             .padding(.trailing, tableScrollbarReserve)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
@@ -952,7 +1173,7 @@ struct MenuBarPopoverView: View {
                     }
                     .onChange(of: tableScrollResetID) { _ in
                         lockedAppOrder = (isAppTableHovered || focusedAppControlKey != nil)
-                            && viewModel.appSortOrder != .custom
+                            && viewModel.displayedAppSortOrder != .custom
                             ? liveSnapshots.map(\.orderKey)
                             : nil
                         DispatchQueue.main.async {
@@ -961,14 +1182,14 @@ struct MenuBarPopoverView: View {
                     }
                     .onHover { hovering in
                         isAppTableHovered = hovering
-                        if hovering, viewModel.appSortOrder != .custom {
+                        if hovering, viewModel.displayedAppSortOrder != .custom {
                             lockedAppOrder = lockedAppOrder ?? liveSnapshots.map(\.orderKey)
                         } else if focusedAppControlKey == nil {
                             lockedAppOrder = nil
                         }
                     }
                     .transaction { transaction in
-                        if viewModel.appSortOrder != .custom {
+                        if viewModel.displayedAppSortOrder != .custom {
                             transaction.animation = nil
                         }
                     }
@@ -983,7 +1204,7 @@ struct MenuBarPopoverView: View {
         allSnapshots: [AppResourceSnapshot]
     ) -> [AppResourceSnapshot] {
         guard
-            viewModel.appSortOrder != .custom,
+            viewModel.displayedAppSortOrder != .custom,
             let lockedAppOrder
         else {
             return liveSnapshots
@@ -1009,7 +1230,8 @@ struct MenuBarPopoverView: View {
         [
             viewModel.appSearchText,
             viewModel.appResourceFilter.rawValue,
-            viewModel.appSortOrder.rawValue,
+            ranked ? "ranking" : "overview",
+            viewModel.displayedAppSortOrder.rawValue,
             String(viewModel.appDisplayThresholdBytesPerSecond),
             viewModel.activeAppsOnly ? "active" : "all",
             viewModel.showHelperProcesses ? "helpers" : "grouped"
@@ -1042,8 +1264,36 @@ struct MenuBarPopoverView: View {
         .padding(.trailing, tableScrollbarReserve)
     }
 
-    private func appResourceList(_ snapshots: [AppResourceSnapshot]) -> some View {
-        let isReordering = viewModel.appSortOrder == .custom
+    private func overviewHeader(_ visible: Int, _ total: Int, table: AppTablePresentation) -> some View {
+        let count = visible == total ? String(total) : "\(visible) of \(total)"
+        return HStack(spacing: 8) {
+            if ranked {
+                Text("Applications · " + count)
+                    .padding(.leading, 7).frame(width: table.appWidth, alignment: .leading)
+                HStack(spacing: 6) {
+                    Text("Ranked by " + selectedResource.title)
+                    Image(systemName: "arrow.down").font(.caption)
+                }
+                .foregroundStyle(selectedResource.ink(scheme))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                Color.clear.frame(width: 24, height: 1)
+            } else {
+                metricHeader("Applications · " + count, width: table.appWidth - 7, alignment: .leading, sortOrder: .name).padding(.leading, 7)
+                ForEach(LoadMetric.allCases, id: \.self) { lens in
+                    metricHeader(lens.title, width: table.metricWidth, alignment: .trailing, sortOrder: lens.sort)
+                }
+                Color.clear.frame(width: 24, height: 1)
+            }
+        }
+        .font(.callout.weight(.medium))
+        .foregroundStyle(Color.accessibleSecondaryText)
+        .padding(.trailing, tableScrollbarReserve)
+        .frame(maxWidth: .infinity, minHeight: 27)
+        .background(Color.primary.opacity(0.047), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func appResourceList(_ snapshots: [AppResourceSnapshot], scale: AppTablePresentation?) -> some View {
+        let isReordering = viewModel.displayedAppSortOrder == .custom
 
         // Only build rows in and near the viewport. Hundreds of off-screen
         // rows otherwise relayout on every sample and delay opening the panel.
@@ -1055,6 +1305,7 @@ struct MenuBarPopoverView: View {
             ForEach(Array(snapshots.enumerated()), id: \.element.id) { index, snapshot in
                 AppResourceRow(
                     snapshot: snapshot,
+                    scale: scale,
                     showsDragHandle: isReordering,
                     allowsTermination: viewModel.appSnapshotsAreFresh,
                     canMoveUp: isReordering && index > snapshots.startIndex,
@@ -1083,7 +1334,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     confirmTermination(of: snapshot)
                 }
-                .frame(minHeight: 42)
+                .frame(minHeight: editMetrics ? 42 : 30)
                 .background(
                     draggedAppKey == snapshot.orderKey ? Color.accentColor.opacity(0.12) : Color.clear
                 )
@@ -1111,7 +1362,7 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                Divider()
+                Divider().opacity(0.58)
             }
 
             if isReordering {
@@ -1162,7 +1413,7 @@ struct MenuBarPopoverView: View {
     ) {
         if focused {
             focusedAppControlKey = key
-            if viewModel.appSortOrder != .custom {
+            if viewModel.displayedAppSortOrder != .custom {
                 lockedAppOrder = lockedAppOrder ?? visibleOrder
             }
         } else if focusedAppControlKey == key {
@@ -1224,7 +1475,7 @@ struct MenuBarPopoverView: View {
         alignment: Alignment = .leading,
         sortOrder: MenuBarViewModel.AppSortOrder
     ) -> some View {
-        let isActive = viewModel.appSortOrder == sortOrder
+        let isActive = viewModel.displayedAppSortOrder == sortOrder
 
         return Button {
             viewModel.setAppSortOrder(sortOrder)
@@ -1236,7 +1487,7 @@ struct MenuBarPopoverView: View {
                         .font(.system(size: 8, weight: .bold))
                 }
             }
-            .font(.caption.weight(isActive ? .semibold : .regular))
+            .font(.callout.weight(isActive ? .semibold : .medium))
             .foregroundStyle(isActive ? Color.accentColor : Color.accessibleSecondaryText)
         }
         .buttonStyle(.plain)
@@ -1338,6 +1589,8 @@ struct MenuBarPopoverView: View {
 
 private struct AppResourceRow: View {
     let snapshot: AppResourceSnapshot
+    let scale: AppTablePresentation?
+    @Environment(\.colorScheme) private var colors
     let showsDragHandle: Bool
     let allowsTermination: Bool
     let canMoveUp: Bool
@@ -1376,38 +1629,48 @@ private struct AppResourceRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             applicationCell
-            .frame(width: Self.columnWidths.application, alignment: .leading)
+                .frame(width: scale?.appWidth ?? Self.columnWidths.application, alignment: .leading)
 
-            Text(cpuText)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .lineLimit(1)
-                .frame(width: Self.columnWidths.cpu, alignment: .trailing)
-                .accessibilityLabel("CPU")
-                .accessibilityValue(cpuText == "N/A" ? "Unavailable or warming up" : cpuText == "–" ? "No activity" : cpuText)
-                .help("CPU usage; one fully used core is 100%. N/A means unavailable or warming up.")
+            if let scale {
+                if let item = scale.metric {
+                    amount(item, scale, expanded: true)
+                } else {
+                    ForEach(LoadMetric.allCases, id: \.self) { item in
+                        amount(item, scale, expanded: false).frame(width: scale.metricWidth)
+                    }
+                }
+            } else {
+                Text(cpuText)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .lineLimit(1)
+                    .frame(width: Self.columnWidths.cpu, alignment: .trailing)
+                    .accessibilityLabel("CPU")
+                    .accessibilityValue(cpuText == "N/A" ? "Unavailable or warming up" : cpuText == "–" ? "No activity" : cpuText)
+                    .help("CPU usage; one fully used core is 100%. N/A means unavailable or warming up.")
 
-            Text(memoryText)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(width: Self.columnWidths.ram, alignment: .trailing)
-                .accessibilityLabel("Memory")
-                .accessibilityValue(memoryText == "N/A" ? "Unavailable" : memoryText == "–" ? "Zero bytes reported" : memoryText)
+                Text(memoryText)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: Self.columnWidths.ram, alignment: .trailing)
+                    .accessibilityLabel("Memory")
+                    .accessibilityValue(memoryText == "N/A" ? "Unavailable" : memoryText == "–" ? "Zero bytes reported" : memoryText)
 
-            Text(snapshot.availableMetrics.contains(.disk) ? Self.rateText(snapshot.diskBytesPerSecond) : "N/A")
-                .font(.caption.weight(.medium).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
-                .frame(width: Self.columnWidths.disk, alignment: .trailing)
-                .accessibilityLabel("Disk")
-                .accessibilityValue(
-                    !snapshot.availableMetrics.contains(.disk) ? "Unavailable or warming up" : snapshot.diskBytesPerSecond < 0.5
-                        ? "No activity"
-                        : ByteRateFormatter.string(for: snapshot.diskBytesPerSecond)
-                )
+                Text(snapshot.availableMetrics.contains(.disk) ? Self.rateText(snapshot.diskBytesPerSecond) : "N/A")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .frame(width: Self.columnWidths.disk, alignment: .trailing)
+                    .accessibilityLabel("Disk")
+                    .accessibilityValue(
+                        !snapshot.availableMetrics.contains(.disk) ? "Unavailable or warming up" : snapshot.diskBytesPerSecond < 0.5
+                            ? "No activity"
+                            : ByteRateFormatter.string(for: snapshot.diskBytesPerSecond)
+                    )
 
-            networkCell
-                .frame(width: Self.columnWidths.network, alignment: .trailing)
+                networkCell
+                    .frame(width: Self.columnWidths.network, alignment: .trailing)
+            }
 
             Group {
                 if canTerminate {
@@ -1426,7 +1689,8 @@ private struct AppResourceRow: View {
                     }
                     .buttonStyle(.plain)
                     .focused($isTerminateFocused)
-                    .opacity((isHovered || isTerminateFocused) ? 1 : 0.72)
+                    .opacity((isHovered || isTerminateFocused) ? 1 : 0)
+                    .allowsHitTesting(isHovered || isTerminateFocused)
                     .help("Terminate \(snapshot.displayName)")
                     .overlay {
                         if isTerminateFocused {
@@ -1443,7 +1707,7 @@ private struct AppResourceRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: Self.columnWidths.kill, alignment: .trailing)
+            .frame(width: scale == nil ? Self.columnWidths.kill : 24, alignment: .trailing)
         }
         .frame(maxWidth: .infinity)
         .onHover { isHovered = $0 }
@@ -1469,6 +1733,48 @@ private struct AppResourceRow: View {
             }
             .disabled(!canTerminate)
         }
+    }
+
+    private func amount(_ item: LoadMetric, _ scale: AppTablePresentation, expanded: Bool) -> some View {
+        let n = item.value(snapshot)
+        let peak = scale.maximum[item] ?? 0
+        let ratio = peak > 0 ? min(max((n ?? 0) / peak, 0), 1) : 0
+        let text = item.text(snapshot)
+        let tint = item.color(colors)
+        let leader = ratio == 1 && text != "–" && !expanded
+        return HStack(spacing: 12) {
+            if expanded {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.077))
+                        if ratio > 0 && text != "–" {
+                            Capsule().fill(tint).frame(width: geo.size.width * ratio)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 7)
+                .accessibilityHidden(true)
+            } else {
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                if leader {
+                    Circle().fill(tint).frame(width: 6, height: 6).accessibilityHidden(true)
+                }
+                Text(text)
+                    .font(.body.monospacedDigit().weight(ratio == 1 ? .semibold : .regular))
+                    .foregroundStyle(leader ? item.ink(colors) : (text == "–" ? Color.accessibleSecondaryText : Color.primary))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(width: expanded ? 100 : nil, alignment: .trailing)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.graph.title)
+        .accessibilityValue(text == "N/A" ? "Unavailable or warming up" :
+            text == "–" ? "No activity" : (leader ? "Highest measured, " + text : text))
+        .help(item.detail(snapshot))
     }
 
     @ViewBuilder
@@ -1601,5 +1907,86 @@ private struct AppResourceRow: View {
 
     private static func rateText(_ bytesPerSecond: Double) -> String {
         bytesPerSecond < 0.5 ? "–" : ByteRateFormatter.string(for: bytesPerSecond)
+    }
+}
+
+extension LoadMetric {
+    func color(_ scheme: ColorScheme) -> Color {
+        switch (self, scheme == .dark) {
+        case (.cpu, false): Color(red: 0.065, green: 0.385, blue: 0.82)
+        case (.cpu, true): Color(red: 0.35, green: 0.69, blue: 1.0)
+        case (.memory, false): Color(red: 0.02, green: 0.47, blue: 0.35)
+        case (.memory, true): Color(red: 0.32, green: 0.83, blue: 0.64)
+        case (.disk, false): Color(red: 0.46, green: 0.305, blue: 0.78)
+        case (.disk, true): Color(red: 0.73, green: 0.60, blue: 1.0)
+        case (.network, false): Color(red: 0.02, green: 0.425, blue: 0.57)
+        case (.network, true): Color(red: 0.32, green: 0.78, blue: 0.90)
+        }
+    }
+
+    func ink(_ scheme: ColorScheme) -> Color {
+        if scheme == .dark { return color(scheme) }
+        switch self {
+        case .cpu: return Color(red: 0.02, green: 0.29, blue: 0.68)
+        case .memory: return Color(red: 0.01, green: 0.37, blue: 0.25)
+        case .disk: return Color(red: 0.36, green: 0.18, blue: 0.63)
+        case .network: return Color(red: 0.02, green: 0.33, blue: 0.45)
+        }
+    }
+
+    func value(_ row: AppResourceSnapshot) -> Double? {
+        switch self {
+        case .cpu: row.availableMetrics.contains(.cpu) ? row.cpuUsagePercent : nil
+        case .memory: row.availableMetrics.contains(.memory) ? Double(row.ramBytes) : nil
+        case .disk: row.availableMetrics.contains(.disk) ? row.diskBytesPerSecond : nil
+        case .network: row.availableMetrics.contains(.network) ? row.networkBytesPerSecond : nil
+        }
+    }
+
+    func text(_ row: AppResourceSnapshot) -> String {
+        let formatted: String
+        switch self {
+        case .cpu:
+            formatted = row.cpuUsagePercent.formatted(.number.precision(.fractionLength(1))) + "%"
+        case .memory:
+            formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: row.ramBytes), countStyle: .memory)
+        case .disk:
+            formatted = ByteRateFormatter.string(for: row.diskBytesPerSecond)
+        case .network:
+            formatted = ByteRateFormatter.string(for: row.networkBytesPerSecond)
+        }
+        if self == .network && row.hasPartialNetwork { return "≥" + formatted }
+        guard let n = value(row) else { return "N/A" }
+        return n < (self == .cpu ? 0.05 : 0.5) ? "–" : formatted
+    }
+
+    func detail(_ row: AppResourceSnapshot) -> String {
+        guard value(row) != nil else { return text(row) }
+        switch self {
+        case .cpu: return "100% CPU equals one core"
+        case .memory: return "Memory footprint"
+        case .disk: return "Read " + ByteRateFormatter.string(for: row.diskReadBytesPerSecond) + " · Write " + ByteRateFormatter.string(for: row.diskWriteBytesPerSecond)
+        case .network: return "Download " + ByteRateFormatter.string(for: row.downloadBytesPerSecond) + " · Upload " + ByteRateFormatter.string(for: row.uploadBytesPerSecond)
+        }
+    }
+}
+
+struct AppTablePresentation {
+    let metric: LoadMetric?
+    let maximum: [LoadMetric: Double]
+    let appWidth: CGFloat
+    let metricWidth: CGFloat
+
+    init(_ rows: [AppResourceSnapshot], metric: LoadMetric?, width: CGFloat) {
+        // Share one grid between the fixed header and the scrolling rows.
+        // Leave room for five gaps and the trailing action button.
+        appWidth = min(218, max(160, floor(width * 0.27)))
+        metricWidth = floor((width - appWidth - 5 * 8 - 24) / 4)
+        self.metric = metric
+        var peaks: [LoadMetric: Double] = [:]
+        for lens in LoadMetric.allCases where metric == nil || metric == lens {
+            peaks[lens] = rows.lazy.compactMap { lens.value($0) }.max() ?? 0
+        }
+        maximum = peaks
     }
 }

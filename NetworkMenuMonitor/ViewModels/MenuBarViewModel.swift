@@ -145,7 +145,7 @@ final class MenuBarViewModel: ObservableObject {
     let loadAnalysis = LoadAnalysis()
 
     var usesActivityFilter: Bool {
-        AppSnapshotFilterState.usesActivityFilter(search: appSearchText, sort: appSortOrder)
+        AppSnapshotFilterState.usesActivityFilter(search: appSearchText, sort: displayedAppSortOrder)
     }
     private var systemCadence: TimeInterval { highRefreshEnabled ? 1 : 10 }
     @Published private(set) var perAppStatusMessage: String?
@@ -172,6 +172,7 @@ final class MenuBarViewModel: ObservableObject {
     @Published var showHelperProcesses: Bool
     @Published var backgroundOpacity: Double
     @Published private(set) var appSortOrder: AppSortOrder
+    @Published private(set) var rankingResource: LoadMetric?
     @Published private(set) var customAppOrder: [String]
     @Published private(set) var selectedTrayMetrics: [TrayMetric]
     @Published private(set) var trayMetricOrder: [TrayMetric]
@@ -416,7 +417,7 @@ final class MenuBarViewModel: ObservableObject {
             searchText: appSearchText,
             resourceFilter: appResourceFilter.rawValue,
             threshold: appDisplayThresholdBytesPerSecond,
-            sortOrder: appSortOrder.rawValue,
+            sortOrder: displayedAppSortOrder.rawValue,
             customOrder: customAppOrder,
             activeOnly: activeAppsOnly,
             showHelperProcesses: showHelperProcesses
@@ -428,6 +429,29 @@ final class MenuBarViewModel: ObservableObject {
         let lists = appSnapshotFilterState.snapshotLists
         cachedAppSnapshotLists = (key, lists)
         return lists
+    }
+
+    // Ranking is transient. Filtering, cached lists and sorting must all use
+    // the same order, while the overview keeps its saved preference.
+    var displayedAppSortOrder: AppSortOrder {
+        rankingResource?.sort ?? appSortOrder
+    }
+
+    func toggleResourceRanking() {
+        if rankingResource == nil {
+            rankingResource = LoadMetric.allCases.first { $0.sort == appSortOrder } ?? .cpu
+        } else {
+            showOverview()
+        }
+    }
+
+    func selectRankingResource(_ resource: LoadMetric) {
+        guard let rankingResource, rankingResource != resource else { return }
+        self.rankingResource = resource
+    }
+
+    func showOverview() {
+        if rankingResource != nil { rankingResource = nil }
     }
 
     func setAppSortOrder(_ order: AppSortOrder) {
@@ -578,7 +602,7 @@ final class MenuBarViewModel: ObservableObject {
             searchText: appSearchText,
             resourceFilter: appResourceFilter,
             threshold: appDisplayThresholdBytesPerSecond,
-            sortOrder: appSortOrder,
+            sortOrder: displayedAppSortOrder,
             customOrder: customAppOrder,
             activeOnly: activeAppsOnly,
             showHelperProcesses: showHelperProcesses
@@ -871,6 +895,7 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     func setPopoverVisible(_ visible: Bool) {
+        if !visible { showOverview() }
         guard perAppMonitoringVisible != visible else { return }
         if !visible { loadAnalysis.pauseApps() }
         history.setAppsOpen(visible, at: HistoryClock.now)
@@ -1733,4 +1758,15 @@ final class MenuBarViewModel: ObservableObject {
         min(max(opacity, 0.55), 1)
     }
 
+}
+
+extension LoadMetric {
+    var sort: MenuBarViewModel.AppSortOrder {
+        switch self {
+        case .cpu: .cpuRate
+        case .memory: .memoryRate
+        case .disk: .diskRate
+        case .network: .networkRate
+        }
+    }
 }

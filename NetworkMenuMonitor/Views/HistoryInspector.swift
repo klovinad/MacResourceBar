@@ -11,6 +11,7 @@ struct HistoryChart: View {
     let end: Date
     let color: Color
     let selection: Date?
+    var showsArea: Bool = false
     let onSelect: (HistoryPoint) -> Void
 
     var body: some View {
@@ -24,9 +25,20 @@ struct HistoryChart: View {
                 let height = max(size.height - 4, 1)
                 var trace = Path()
                 var dots = Path()
+                var area = Path()
+                var lastX: Double?
+                var lastY: Double?
+                func seal() {
+                    guard let endX = lastX else { return }
+                    area.addLine(to: CGPoint(x: endX, y: size.height))
+                    area.closeSubpath()
+                    lastX = nil
+                    lastY = nil
+                }
                 var previous: HistoryPoint?
                 for point in points where point.time >= plot.start && point.time <= end {
                     guard let value = point.reading.value else {
+                        if showsArea { seal() }
                         previous = nil
                         continue
                     }
@@ -34,14 +46,30 @@ struct HistoryChart: View {
                     let y = 2 + height * (1 - min(max(value / upper, 0), 1))
                     let location = CGPoint(x: x, y: y)
                     if let previous, point.time.timeIntervalSince(previous.time) <= max(point.cadence, previous.cadence) * 1.6 {
+                        if showsArea { area.addLine(to: location) }
                         trace.addLine(to: location)
                     } else {
+                        if showsArea {
+                            seal()
+                            area.move(to: CGPoint(x: x, y: size.height))
+                            area.addLine(to: location)
+                        }
                         trace.move(to: location)
                         dots.addEllipse(in: CGRect(x: x - 1, y: y - 1, width: 2, height: 2))
                     }
+                    if showsArea { lastX = x; lastY = y }
                     previous = point
                 }
-                context.stroke(trace, with: .color(color), lineWidth: 1.5)
+                if showsArea {
+                    let x = lastX, y = lastY
+                    seal()
+                    context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.27),color.opacity(0.025)]),
+                        startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                    if let x, let y, let previous, end.timeIntervalSince(previous.time) <= previous.cadence * 1.6 {
+                        dots.addEllipse(in: CGRect(x:x-2.2, y:y-2.2, width:4.4, height:4.4))
+                    }
+                }
+                context.stroke(trace, with: .color(color), style: StrokeStyle(lineWidth: showsArea ? 1.75 : 1.5, lineJoin: .round))
                 context.fill(dots, with: .color(color))
                 if let selection, selection >= plot.start, selection <= end {
                     let x = plot.fraction(selection) * size.width
@@ -52,7 +80,7 @@ struct HistoryChart: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 3))
+            .background(Color.primary.opacity(showsArea ? 0 : 0.04), in: RoundedRectangle(cornerRadius: 3))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
