@@ -672,10 +672,16 @@ final class MenuBarViewModel: ObservableObject {
         let detailed = style == .twoLines
         let shortUnits = style == .twoLinesCompact || style == .twoLinesIcons
         func rate(_ bytes: Double) -> String {
-            detailed || shortUnits ? ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: shortUnits)
+            if style == .twoLinesIcons { return ByteRateFormatter.iconMenuRate(for: bytes) }
+            return detailed || shortUnits ? ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: shortUnits)
                 : readableMiniTrayRate(for: bytes)
         }
-        let rateTemplate = detailed ? "1023.9MB/s" : (shortUnits ? "1023.9M" : "999M")
+        let rateTemplate = switch style {
+        case .twoLines: "1023.9MB/s"
+        case .twoLinesCompact: "1023.9M"
+        case .twoLinesIcons: ByteRateFormatter.iconRateTemplate
+        default: "999M"
+        }
         func networkRate(_ bytes: Double) -> String {
             if shortUnits { return rate(bytes) }
             return detailed ? ByteRateFormatter.networkFullMenuRate(for: bytes)

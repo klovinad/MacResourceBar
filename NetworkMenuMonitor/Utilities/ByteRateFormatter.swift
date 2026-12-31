@@ -62,8 +62,30 @@ enum ByteRateFormatter {
         bytesPerSecond <= 0 ? "Off" : string(for: bytesPerSecond)
     }
 
-    /// The three two-line layouts reserve the widest unit and four integer
-    /// digits. Keep a tenth of a unit, including across rounding boundaries.
+    // The icon layout reserves four digits, a decimal point and the widest unit.
+    static let iconRateTemplate = "999.9M"
+
+    static func iconMenuRate(for bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite else { return "N/A" }
+        let value = max(0, bytesPerSecond)
+        let units = ["B", "K", "M", "G", "T"]
+        let index = resolvedUnitIndex(for: value, preferredUnitIndex: nil, maxUnitIndex: units.count - 1)
+        let scaled = value / pow(1024, Double(index))
+        if scaled < 1000 {
+            let tenths = Int((scaled * 10).rounded())
+            if tenths == 0 { return "0B" }
+            // Keep the decimal in place through 9.9 → 10.0 → 10.1.
+            if tenths < 10_000 { return "\(tenths / 10).\(tenths % 10)" + units[index] }
+        }
+        // Round the original sample directly so 1000.49 never becomes 1001.
+        let whole = scaled.rounded()
+        if whole >= 1024 {
+            return index + 1 < units.count ? "1.0" + units[index + 1] : "1024+T"
+        }
+        return String(Int(whole)) + units[index]
+    }
+
+    /// Text-labelled layouts retain tenths even for four-digit readings.
     static func twoLineMenuRate(for bytesPerSecond: Double, shortUnits: Bool) -> String {
         guard bytesPerSecond.isFinite else { return "N/A" }
         if bytesPerSecond >= 1023.95 * pow(1024, 4) {

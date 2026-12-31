@@ -165,6 +165,102 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 326.6 * mb, shortUnits: false), "326.6MB/s")
     }
 
+    func testIconTrayRoundsFourDigitsOnceAndKeepsTenthsBelowOneThousand() {
+        let units = ["B", "K", "M", "G", "T"]
+        for (index, unit) in units.enumerated() {
+            let scale = pow(1024, Double(index))
+            for (input, text) in [(9.9, "9.9"), (10, "10.0"), (10.1, "10.1"), (999.9, "999.9"),
+                                  (999.96, "1000"), (1000, "1000"), (1000.49, "1000"),
+                                  (1000.5, "1001"), (1020.9, "1021"), (1023.4, "1023")] {
+                XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: input * scale), text + unit)
+            }
+            let next = index == 4 ? "1024+T" : "1.0" + units[index + 1]
+            XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: 1023.96 * scale), next)
+        }
+        XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: .greatestFiniteMagnitude), "1024+T")
+        for missing in [Double.nan, .infinity, -.infinity] {
+            XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: missing), "N/A")
+        }
+        for idle in [0.0, -1.0] { XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: idle), "0B") }
+        let rate = 1020.9 * 1024 * 1024
+        XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: rate, shortUnits: true), "1020.9M")
+        XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: rate, shortUnits: false), "1020.9MB/s")
+    }
+
+    @MainActor
+    func testIconGaugeSuffixesStayOnTheSamePixelsWhenDigitCountChanges() throws {
+        for suffix in ["%", "°"] {
+            func suffixPixels(_ digits: String) throws -> Data {
+                let entry = MenuBarGraphicEntry(id: "gauge", label: "", value: digits + suffix,
+                                                 widthTemplate: "100" + suffix, symbolName: nil)
+                let layout = MenuBarGraphicRenderer.layout(entries: [entry], style: .twoLinesIcons)
+                let image = MenuBarGraphicRenderer.image(for: layout)
+                let rep = try XCTUnwrap(image.representations.compactMap { $0 as? NSBitmapImageRep }
+                    .first { $0.pixelsHigh == 44 })
+                // Sample only the trailing glyph, excluding the changing digits.
+                let end = rep.pixelsWide - 4
+                let start = end - (suffix == "%" ? 18 : 8)
+                var alpha = Data()
+                for y in 0..<rep.pixelsHigh {
+                    for x in start..<end {
+                        alpha.append(UInt8(255 * (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)))
+                    }
+                }
+                XCTAssertTrue(alpha.contains { $0 > 128 })
+                return alpha
+            }
+            let reference = try suffixPixels("9")
+            for value in ["31", "100"] {
+                XCTAssertEqual(try suffixPixels(value), reference, value + suffix)
+            }
+        }
+    }
+
+    @MainActor
+    func testIconTrayFitsSevenReadingsAndKeepsUnitAndLabelPositions() throws {
+        let suite = "MacResourceBar.tray-tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        let metrics = ["cpuTemp", "cpu", "memory", "disk", "network"]
+        preferences.trayMetricOrderRawValues = metrics
+        preferences.trayMetricRawValues = metrics
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        let initial = model.menuBarGraphicEntries(for: .twoLinesIcons)
+        let disk = try XCTUnwrap(initial.first { $0.id == "disk" })
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        var anchors: [String: CGFloat] = [:]
+        for rate in ["999.9M", "1000M", "1021M", "1.0G", "9.0K", "0B", "1024+T", "N/A"] {
+            var entries = initial.map { entry in
+                MenuBarGraphicEntry(id: entry.id, label: entry.label,
+                    value: entry.id == "disk" || entry.pairID == "network" ? rate : entry.value,
+                    widthTemplate: entry.widthTemplate, symbolName: entry.symbolName, pairID: entry.pairID)
+            }
+            entries.insert(.init(id: "external", label: "SAN", value: rate, widthTemplate: disk.widthTemplate,
+                                 symbolName: "externaldrive", showsLabelWithIcon: true), at: 4)
+            let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
+            XCTAssertEqual(layout.size, NSSize(width: 200, height: 22))
+            XCTAssertEqual(layout.hiddenCount, 0)
+            XCTAssertEqual(layout.columns.flatMap(\.entries).map(\.id), entries.map(\.id))
+            XCTAssertEqual(MenuBarGraphicRenderer.previewRows(entries: entries, style: .twoLinesIcons,
+                                                              width: 200).map(\.size), [layout.size])
+            for column in layout.columns {
+                for entry in column.entries {
+                    let frame = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: .twoLinesIcons)
+                    XCTAssertEqual(frame.labelX, anchors[entry.id, default: frame.labelX])
+                    anchors[entry.id] = frame.labelX
+                    XCTAssertGreaterThanOrEqual(frame.valueX, column.x)
+                    guard entry.value == rate, rate != "N/A", rate != "1024+T" else { continue }
+                    let number = NSAttributedString(string: String(rate.dropLast()), attributes: [.font: font])
+                    let unitX = frame.valueX + number.size().width
+                    let key = entry.id + "-unit"
+                    XCTAssertEqual(unitX, anchors[key, default: unitX], accuracy: 0.01, rate)
+                    anchors[key] = unitX
+                }
+            }
+        }
+    }
+
     @MainActor
     func testTwoLineVariantsKeepAllEightValuesAndFixedColumnsAcrossUnits() {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
@@ -175,8 +271,11 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons] {
             let short = style != .twoLines
             func entries(bytes: Double, missing: Bool = false, percent: String = "8%") -> [MenuBarGraphicEntry] {
-                let rate = missing ? "N/A" : ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: short)
-                let template = short ? "1023.9M" : "1023.9MB/s"
+                let formatted = style == .twoLinesIcons ? ByteRateFormatter.iconMenuRate(for: bytes)
+                    : ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: short)
+                let rate = missing ? "N/A" : formatted
+                let template = style == .twoLinesIcons ? ByteRateFormatter.iconRateTemplate
+                    : (short ? "1023.9M" : "1023.9MB/s")
                 return [
                     .init(id: "temp", label: "Temp", value: missing ? "N/A" : "100°", widthTemplate: "100°", symbolName: "thermometer.medium"),
                     gauge("cpu", value: missing ? "N/A" : percent),
@@ -202,13 +301,15 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 XCTAssertEqual(updated.columns.map(\.x), initial.columns.map(\.x))
                 XCTAssertEqual(updated.columns.map(\.width), initial.columns.map(\.width))
                 for column in updated.columns {
-                    let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? 3 : 0)
+                    let gap: CGFloat = style == .twoLinesIcons ? 2 : 3
+                    let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? gap : 0)
                     for entry in column.entries {
                         XCTAssertLessThanOrEqual(width(entry.value), valueSpace)
                         if style == .twoLinesIcons {
                             let frames = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: style)
                             XCTAssertGreaterThanOrEqual(frames.valueX, column.x)
-                            XCTAssertEqual(frames.labelX - (frames.valueX + ceil(width(entry.value))), 3, accuracy: 0.01)
+                            XCTAssertGreaterThanOrEqual(frames.labelX - (frames.valueX + width(entry.value)), gap)
+                            XCTAssertEqual(frames.labelX, column.x + column.width - column.labelWidth)
                             XCTAssertLessThanOrEqual(frames.labelX + column.labelWidth, column.x + column.width)
                         }
                     }

@@ -21,7 +21,14 @@ enum MenuBarGraphicRenderer {
         case twoLines, twoLinesCompact, twoLinesIcons, icons
 
         var isTwoLines: Bool { self != .icons }
-        var columnGap: CGFloat { self == .twoLinesCompact || self == .twoLinesIcons ? 6 : 10 }
+        var columnGap: CGFloat {
+            switch self {
+            case .twoLinesIcons: 4
+            case .twoLinesCompact: 6
+            default: 10
+            }
+        }
+        var labelGap: CGFloat { self == .twoLinesIcons ? 2 : 3 }
     }
 
     struct Column: Equatable {
@@ -29,6 +36,7 @@ enum MenuBarGraphicRenderer {
         let x: CGFloat
         let width: CGFloat
         let labelWidth: CGFloat
+        let stacksLabel: Bool
     }
 
     struct Layout: Equatable {
@@ -147,7 +155,7 @@ enum MenuBarGraphicRenderer {
             } else {
                 for column in layout.columns {
                     for (index, entry) in column.entries.enumerated() {
-                        let rowY = rowOrigin(index, in: column)
+                        let rowY = column.stacksLabel ? 11 : rowOrigin(index, in: column)
                         let x = twoLineFrames(for: entry, column: column, style: layout.style).labelX
                         if let symbol = twoLineSymbol(for: entry, style: layout.style) {
                             draw(symbol, in: NSRect(x: x, y: rowY + 0.5, width: column.labelWidth, height: 10))
@@ -163,7 +171,7 @@ enum MenuBarGraphicRenderer {
         for column in layout.columns {
             if layout.style.isTwoLines {
                 for (index, entry) in column.entries.enumerated() {
-                    let rowY = rowOrigin(index, in: column)
+                    let rowY = column.stacksLabel ? 0 : rowOrigin(index, in: column)
                     let frames = twoLineFrames(for: entry, column: column, style: layout.style)
                     draw(entry.value, font: font, x: frames.valueX, rowY: rowY, rowHeight: 11, context: context)
                 }
@@ -204,24 +212,39 @@ enum MenuBarGraphicRenderer {
     static func twoLineFrames(for entry: MenuBarGraphicEntry, column: Column, style: Style)
         -> (valueX: CGFloat, labelX: CGFloat) {
         let trailing = style == .twoLinesIcons
-        let gap: CGFloat = column.labelWidth > 0 ? 3 : 0
-        let valueEnd = column.x + column.width - (trailing ? column.labelWidth + gap : 0)
-        let labelX = trailing ? valueEnd + gap : column.x
-        return (valueEnd - textWidth(entry.value, font: font(for: style)), labelX)
+        let gap = column.labelWidth > 0 ? style.labelGap : 0
+        let end = column.x + column.width
+        let labelX = trailing ? end - column.labelWidth : column.x
+        let valueEnd = trailing && !column.stacksLabel ? labelX - gap : end
+        let run = glyphRun(entry.value, font: font(for: style))
+        if trailing, entry.widthTemplate == ByteRateFormatter.iconRateTemplate,
+           entry.value != "N/A", entry.value != "1024+T" {
+            // Anchor the unit, not the end of the string. B, K, M, G and T
+            // have different advances even with monospaced digits.
+            let unitIndex = CTLineGetStringRange(run.line).length - 1
+            let numberWidth = CTLineGetOffsetForStringIndex(run.line, unitIndex, nil)
+            return (valueEnd - unitWidth - numberWidth, labelX)
+        }
+        // Round the column, never the trailing text position. Rounding each
+        // value separately shifts % and ° by a pixel when a digit is added.
+        return (valueEnd - (trailing ? run.advance : run.width), labelX)
     }
 
     private static func measure(_ groups: [[MenuBarGraphicEntry]], style: Style, hiddenCount: Int) -> Layout {
         let font = font(for: style)
         var x = horizontalInset
         let columns = groups.map { entries -> Column in
+            let stacksLabel = style == .twoLinesIcons && entries.count == 1
+                && entries[0].showsLabelWithIcon && entries[0].pairID == nil
             let labelWidth: CGFloat
             let width: CGFloat
             if style.isTwoLines {
                 labelWidth = entries.map {
                     twoLineSymbol(for: $0, style: style) == nil ? textWidth($0.label, font: font) : 11
                 }.max() ?? 0
-                width = labelWidth + (labelWidth > 0 ? 3 : 0)
-                    + (entries.map { valueWidth(for: $0, font: font, fixed: true) }.max() ?? 0)
+                let reserved = entries.map { valueWidth(for: $0, font: font, fixed: true) }.max() ?? 0
+                width = stacksLabel ? max(labelWidth, reserved)
+                    : labelWidth + (labelWidth > 0 ? style.labelGap : 0) + reserved
             } else {
                 labelWidth = 0
                 width = entries.reduce(0) { result, entry in
@@ -230,7 +253,8 @@ enum MenuBarGraphicRenderer {
                         + (entry.showsLabelWithIcon ? 3 + textWidth(entry.label, font: font) : 0)
                 } + CGFloat(max(0, entries.count - 1)) * 6
             }
-            let column = Column(entries: entries, x: x, width: ceil(width), labelWidth: labelWidth)
+            let column = Column(entries: entries, x: x, width: ceil(width),
+                                labelWidth: labelWidth, stacksLabel: stacksLabel)
             x += ceil(width) + style.columnGap
             return column
         }
@@ -239,6 +263,7 @@ enum MenuBarGraphicRenderer {
     }
 
     private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    private static let unitWidth = textWidth("M", font: smallFont)
     private static let largeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
     private static func font(for style: Style) -> NSFont {
@@ -278,11 +303,12 @@ enum MenuBarGraphicRenderer {
 
     private final class GlyphRun {
         let line: CTLine
-        let width: CGFloat
+        let advance: CGFloat
+        var width: CGFloat { ceil(advance) }
         init(_ text: String, font: NSFont) {
             let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
             line = CTLineCreateWithAttributedString(string)
-            width = ceil(string.size().width)
+            advance = string.size().width
         }
     }
 

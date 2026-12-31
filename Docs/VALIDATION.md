@@ -138,3 +138,9 @@ With the installed build 10 panel closed, a temporary file received 160 MiB betw
 The installed popover responded to the chart’s Accessibility press action and selected the highest original reading. The native Sample time slider selected the timed write, and Previous and Next visited adjacent samples. In 10-second mode the neighboring displayed timestamps were 01:43:33 and 01:43:44 (whole seconds). The original one-second setting was restored. The window-targeted driver exposed no pointer-addressable popover window on this macOS version, so a mouse click at a specific screen coordinate was unverified.
 
 During a separate 11-second open/close cycle, a 10 ms child-process observer saw three short nettop invocations. After the confirmed close, subsequent five-second polling periods had no nettop invocation. Closed-panel history still contained the system readings.
+
+## Two lines icons · 1.2 (24)
+
+Run `swift test --filter MenuBarGraphicLayoutTests` on macOS. The tests exercise rate formatting, fixed glyph positions at digit boundaries, the native status image and wrapping in the Settings preview.
+
+In Settings, choose **Two lines icons**. Select temperature, CPU, memory, disk, one external disk and network in that order. With a three-letter disk name, the graphic is 200 pt wide and the app requests 204 pt including padding. System margins are additional. Watch both network arrows and the disk label as readings change. Each must stay in place. The same layout appears in the preview. Four-digit rates display whole units, while **Two lines compact** retains tenths. The automated checks use synthetic readings and do not require a disk or network load.
