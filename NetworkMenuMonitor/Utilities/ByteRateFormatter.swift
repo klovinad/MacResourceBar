@@ -62,7 +62,7 @@ enum ByteRateFormatter {
         bytesPerSecond <= 0 ? "Off" : string(for: bytesPerSecond)
     }
 
-    // The icon layout reserves four digits, a decimal point and the widest unit.
+    // Keep the existing slot width independent of the displayed precision.
     static let iconRateTemplate = "999.9M"
 
     static func iconMenuRate(for bytesPerSecond: Double) -> String {
@@ -71,13 +71,13 @@ enum ByteRateFormatter {
         let units = ["B", "K", "M", "G", "T"]
         let index = resolvedUnitIndex(for: value, preferredUnitIndex: nil, maxUnitIndex: units.count - 1)
         let scaled = value / pow(1024, Double(index))
-        if scaled < 1000 {
+        if scaled < 100 {
             let tenths = Int((scaled * 10).rounded())
             if tenths == 0 { return "0B" }
             // Keep the decimal in place through 9.9 → 10.0 → 10.1.
-            if tenths < 10_000 { return "\(tenths / 10).\(tenths % 10)" + units[index] }
+            if tenths < 1_000 { return "\(tenths / 10).\(tenths % 10)" + units[index] }
         }
-        // Round the original sample directly so 1000.49 never becomes 1001.
+        // Round the original sample directly so 100.49 never becomes 101.
         let whole = scaled.rounded()
         if whole >= 1024 {
             return index + 1 < units.count ? "1.0" + units[index + 1] : "1024+T"

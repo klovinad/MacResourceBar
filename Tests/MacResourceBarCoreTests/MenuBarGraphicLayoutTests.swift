@@ -165,11 +165,13 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 326.6 * mb, shortUnits: false), "326.6MB/s")
     }
 
-    func testIconTrayRoundsFourDigitsOnceAndKeepsTenthsBelowOneThousand() {
+    func testIconTrayRoundsOnceAndKeepsTenthsBelowOneHundred() {
         let units = ["B", "K", "M", "G", "T"]
         for (index, unit) in units.enumerated() {
             let scale = pow(1024, Double(index))
-            for (input, text) in [(9.9, "9.9"), (10, "10.0"), (10.1, "10.1"), (999.9, "999.9"),
+            for (input, text) in [(9.9, "9.9"), (10, "10.0"), (10.1, "10.1"),
+                                  (99.94, "99.9"), (99.95, "100"), (100, "100"),
+                                  (100.49, "100"), (100.5, "101"), (326.6, "327"), (999.9, "1000"),
                                   (999.96, "1000"), (1000, "1000"), (1000.49, "1000"),
                                   (1000.5, "1001"), (1020.9, "1021"), (1023.4, "1023")] {
                 XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: input * scale), text + unit)
@@ -182,6 +184,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: missing), "N/A")
         }
         for idle in [0.0, -1.0] { XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: idle), "0B") }
+        XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: 326.6 * 1024, shortUnits: true), "326.6K")
         let rate = 1020.9 * 1024 * 1024
         XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: rate, shortUnits: true), "1020.9M")
         XCTAssertEqual(ByteRateFormatter.twoLineMenuRate(for: rate, shortUnits: false), "1020.9MB/s")
@@ -230,7 +233,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         let disk = try XCTUnwrap(initial.first { $0.id == "disk" })
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var anchors: [String: CGFloat] = [:]
-        for rate in ["999.9M", "1000M", "1021M", "1.0G", "9.0K", "0B", "1024+T", "N/A"] {
+        for rate in ["99.9M", "100M", "327M", "1000M", "1021M", "1.0G", "9.0K", "0B", "1024+T", "N/A"] {
             var entries = initial.map { entry in
                 MenuBarGraphicEntry(id: entry.id, label: entry.label,
                     value: entry.id == "disk" || entry.pairID == "network" ? rate : entry.value,
