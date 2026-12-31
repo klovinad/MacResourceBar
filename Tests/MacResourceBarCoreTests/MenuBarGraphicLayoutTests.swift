@@ -176,10 +176,13 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                                   (1000.5, "1001"), (1020.9, "1021"), (1023.4, "1023")] {
                 XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: input * scale), text + unit)
             }
-            let next = index == 4 ? "1024+T" : "1.0" + units[index + 1]
+            let next = index == 4 ? "1024T" : "1.0" + units[index + 1]
             XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: 1023.96 * scale), next)
         }
-        XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: .greatestFiniteMagnitude), "1024+T")
+        let petabyte = pow(1024.0, 5.0)
+        XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: petabyte.nextDown), "1024T")
+        XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: petabyte), "≥1P")
+        XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: .greatestFiniteMagnitude), "≥1P")
         for missing in [Double.nan, .infinity, -.infinity] {
             XCTAssertEqual(ByteRateFormatter.iconMenuRate(for: missing), "N/A")
         }
@@ -233,7 +236,8 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         let disk = try XCTUnwrap(initial.first { $0.id == "disk" })
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var anchors: [String: CGFloat] = [:]
-        for rate in ["99.9M", "100M", "327M", "1000M", "1021M", "1.0G", "9.0K", "0B", "1024+T", "N/A"] {
+        for rate in ["99.9M", "100M", "327M", "1000M", "1021M", "1023M", "1.0G", "9.0K",
+                     "0B", "1024T", "≥1P", "N/A"] {
             var entries = initial.map { entry in
                 MenuBarGraphicEntry(id: entry.id, label: entry.label,
                     value: entry.id == "disk" || entry.pairID == "network" ? rate : entry.value,
@@ -242,18 +246,18 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             entries.insert(.init(id: "external", label: "SAN", value: rate, widthTemplate: disk.widthTemplate,
                                  symbolName: "externaldrive", showsLabelWithIcon: true), at: 4)
             let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
-            XCTAssertEqual(layout.size, NSSize(width: 200, height: 22))
+            XCTAssertEqual(layout.size, NSSize(width: 191, height: 22))
             XCTAssertEqual(layout.hiddenCount, 0)
             XCTAssertEqual(layout.columns.flatMap(\.entries).map(\.id), entries.map(\.id))
             XCTAssertEqual(MenuBarGraphicRenderer.previewRows(entries: entries, style: .twoLinesIcons,
-                                                              width: 200).map(\.size), [layout.size])
+                                                              width: 191).map(\.size), [layout.size])
             for column in layout.columns {
                 for entry in column.entries {
                     let frame = MenuBarGraphicRenderer.twoLineFrames(for: entry, column: column, style: .twoLinesIcons)
                     XCTAssertEqual(frame.labelX, anchors[entry.id, default: frame.labelX])
                     anchors[entry.id] = frame.labelX
                     XCTAssertGreaterThanOrEqual(frame.valueX, column.x)
-                    guard entry.value == rate, rate != "N/A", rate != "1024+T" else { continue }
+                    guard entry.value == rate, rate != "N/A" else { continue }
                     let number = NSAttributedString(string: String(rate.dropLast()), attributes: [.font: font])
                     let unitX = frame.valueX + number.size().width
                     let key = entry.id + "-unit"
@@ -296,7 +300,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             XCTAssertEqual(initial.hiddenCount, 0)
             widths.append(initial.size.width)
             let rates = (0...4).flatMap { unit in
-                [0.0, 9.6, 326.6, 1023.94, 1023.96].map { $0 * pow(1024, Double(unit)) }
+                [0.0, 9.6, 99.9, 100, 326.6, 1023, 1023.94, 1023.96].map { $0 * pow(1024, Double(unit)) }
             } + [Double.greatestFiniteMagnitude, .nan]
             for bytes in rates {
                 let updated = MenuBarGraphicRenderer.layout(entries: entries(bytes: bytes, percent: "100%"), style: style)

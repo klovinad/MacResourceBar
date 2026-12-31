@@ -217,10 +217,8 @@ enum MenuBarGraphicRenderer {
         let labelX = trailing ? end - column.labelWidth : column.x
         let valueEnd = trailing && !column.stacksLabel ? labelX - gap : end
         let run = glyphRun(entry.value, font: font(for: style))
-        if trailing, entry.widthTemplate == ByteRateFormatter.iconRateTemplate,
-           entry.value != "N/A", entry.value != "1024+T" {
-            // Anchor the unit, not the end of the string. B, K, M, G and T
-            // have different advances even with monospaced digits.
+        if trailing, entry.widthTemplate == ByteRateFormatter.iconRateTemplate, entry.value != "N/A" {
+            // Anchor the unit. Its advance varies even with monospaced digits.
             let unitIndex = CTLineGetStringRange(run.line).length - 1
             let numberWidth = CTLineGetOffsetForStringIndex(run.line, unitIndex, nil)
             return (valueEnd - unitWidth - numberWidth, labelX)

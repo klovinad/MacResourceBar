@@ -62,8 +62,8 @@ enum ByteRateFormatter {
         bytesPerSecond <= 0 ? "Off" : string(for: bytesPerSecond)
     }
 
-    // Keep the existing slot width independent of the displayed precision.
-    static let iconRateTemplate = "999.9M"
+    // At most four digits or two digits plus tenths, with M the widest suffix.
+    static let iconRateTemplate = "1023M"
 
     static func iconMenuRate(for bytesPerSecond: Double) -> String {
         guard bytesPerSecond.isFinite else { return "N/A" }
@@ -79,9 +79,10 @@ enum ByteRateFormatter {
         }
         // Round the original sample directly so 100.49 never becomes 101.
         let whole = scaled.rounded()
-        if whole >= 1024 {
-            return index + 1 < units.count ? "1.0" + units[index + 1] : "1024+T"
-        }
+        if whole >= 1024, index + 1 < units.count { return "1.0" + units[index + 1] }
+        // Keep the overflow marker inside the same slot. A rounded 1024T
+        // just below the limit must not be reported as at least a petabyte.
+        if scaled >= 1024 { return "≥1P" }
         return String(Int(whole)) + units[index]
     }
 

@@ -139,8 +139,8 @@ The installed popover responded to the chart’s Accessibility press action and 
 
 During a separate 11-second open/close cycle, a 10 ms child-process observer saw three short nettop invocations. After the confirmed close, subsequent five-second polling periods had no nettop invocation. Closed-panel history still contained the system readings.
 
-## Two lines icons · 1.2 (25)
+## Two lines icons · 1.2 (26)
 
 Run `swift test --filter MenuBarGraphicLayoutTests` on macOS. The tests exercise rate formatting, fixed glyph positions at digit boundaries, the native status image and wrapping in the Settings preview.
 
-In Settings, choose **Two lines icons**. Select temperature, CPU, memory, disk, one external disk and network in that order. With a three-letter disk name, the graphic is 200 pt wide and the app requests 204 pt including padding. System margins are additional. Watch both network arrows and the disk label as readings change. Each must stay in place. The same layout appears in the preview. Rates show tenths below 100 and round to whole units from 100 onward. For example, 326.6 MB/s appears as `327M`. **Two lines compact** retains tenths. The automated checks use synthetic readings and do not require a disk or network load.
+In Settings, choose **Two lines icons**. Select temperature, CPU, memory, disk, one external disk and network in that order. With a three-letter disk name, the graphic is 191 pt wide and the app requests 195 pt including padding. System margins are additional. Watch both network arrows and the disk label as readings change. Each must stay in place. The same layout appears in the preview. Rates show tenths below 100 and round to whole units from 100 onward. For example, 326.6 MB/s appears as `327M`. **Two lines compact** retains tenths. The automated checks use synthetic readings and do not require a disk or network load.

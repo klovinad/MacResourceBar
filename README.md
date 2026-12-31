@@ -47,7 +47,7 @@ Choose a style in the dashboard header or **Settings**. Click a metric icon to s
 | **Two lines compact** | ![Two lines compact with short rate units](Docs/tray-two-lines-compact.png) |
 | **Two lines icons** | ![Two lines icons retaining disk labels and network arrows](Docs/tray-two-lines-icons.png) |
 
-**Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T mean bytes / KB / MB / GB / TB per second.
+**Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
 
 ![Settings with a live menu bar preview, metric icons, launch at login and refresh interval](Docs/macresourcebar-settings.png)
 
