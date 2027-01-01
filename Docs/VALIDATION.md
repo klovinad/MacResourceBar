@@ -150,3 +150,11 @@ Run `swift test --filter GPU` to check handling of missing and invalid GPU count
 ## Letters · 1.2 (29)
 
 Run `swift test --filter MenuBarGraphicLayoutTests` on macOS. In Settings or the dashboard style picker, switch from **Labels above values** to **Letters**. With temperature, CPU, GPU, memory, internal disk, SAN and network in that order, check for T, C, G, R, D, S, ↓ and ↑ on one line, each immediately followed by its reading. Reopen the app and confirm that Letters persists. Watch the labels through a rate change from 99.9M to 100M. They should stay fixed. Return to **Labels above values** and confirm the same readings appear beneath their headings. The tests simulate overlapping drive initials and a narrow menu bar.
+
+## Settings style selection · 1.2 (30)
+
+Run `swift test --filter MenuBarGraphicLayoutTests` for formatting and preference reload. Verify the actual picker in the running macOS app separately. Build 29 could pass the model tests while every style in the open list was disabled.
+
+1. Open Settings from the menu bar and note the current style. Open the style list beside **Menu bar**. All eight choices must remain selectable across two refreshes. Checking only the button's enabled state misses disabled menu items.
+2. Select **Labels above values** and then **Letters**. Check the preview and status item after each change. Close and reopen Settings and verify that **Letters** is still selected.
+3. In **Advanced**, open the network and external disk lists. Check that their options are selectable, then dismiss without changing them. Restore the original style and window state.

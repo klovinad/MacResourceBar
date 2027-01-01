@@ -117,18 +117,14 @@ private struct SettingsChoice<Value: Hashable>: View {
     let label: (Value) -> String
 
     var body: some View {
-        Menu {
-            Picker(title, selection: $selection) {
-                ForEach(options, id: \.self) { option in
-                    Text(label(option)).tag(option)
-                }
+        Picker(title, selection: $selection) {
+            ForEach(options, id: \.self) { option in
+                Text(label(option)).tag(option)
             }
-            .pickerStyle(.inline)
-        } label: {
-            Text(label(selection))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .buttonStyle(.borderless)
         .fixedSize()
         .accessibilityLabel(title)
         .accessibilityValue(label(selection))
