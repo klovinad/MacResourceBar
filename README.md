@@ -48,8 +48,11 @@ Enable **GPU** in Settings to show the busiest GPU’s utilization next to CPU. 
 | **Two lines** | ![Two lines with text labels and full rate units](Docs/tray-two-lines.png) |
 | **Two lines compact** | ![Two lines compact with short rate units](Docs/tray-two-lines-compact.png) |
 | **Labels above values** | ![Temperature, CPU, GPU, RAM and individual drive readings below their labels, with network arrows](Docs/tray-two-lines-icons.png) |
+| **Letters** | ![One row with a letter to the left of each reading](Docs/tray-letters.png) |
 
-**Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
+**Letters** shows a single row of large readings. T shows CPU temperature, C CPU usage, G GPU usage, R memory usage and D internal disk activity. Each external drive uses its initial, with a disk number when initials clash. The arrows show download and upload.
+
+**Icons**, **Full**, **Compact** and **Mini** provide other single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
 
 ![Settings with a live menu bar preview, metric icons, launch at login and refresh interval](Docs/macresourcebar-settings.png)
 

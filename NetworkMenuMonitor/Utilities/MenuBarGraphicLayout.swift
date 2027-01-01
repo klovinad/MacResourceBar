@@ -18,12 +18,13 @@ enum MenuBarGraphicRenderer {
     private static let horizontalInset: CGFloat = 2
 
     enum Style {
-        case twoLines, twoLinesCompact, twoLinesIcons, icons
+        case twoLines, twoLinesCompact, twoLinesIcons, letters, icons
 
-        var isTwoLines: Bool { self != .icons }
+        var isTwoLines: Bool { self != .icons && self != .letters }
         var columnGap: CGFloat {
             switch self {
             case .twoLinesIcons: 3
+            case .letters: 5
             case .twoLinesCompact: 6
             default: 10
             }
@@ -181,6 +182,16 @@ enum MenuBarGraphicRenderer {
                              rowY: rowY, rowHeight: 11, context: context)
                     }
                 }
+            } else if layout.style == .letters {
+                var x = column.x
+                for entry in column.entries {
+                    let prefix = letterPrefixWidth(entry)
+                    context.setAlpha(0.82)
+                    draw(entry.label, font: letterFont, x: x, rowY: -0.5, rowHeight: 22, context: context)
+                    context.setAlpha(1)
+                    draw(entry.value, font: inlineValueFont, x: x + prefix, rowY: 0, rowHeight: 22, context: context)
+                    x += prefix + valueWidth(for: entry, font: inlineValueFont, fixed: true) + layout.style.columnGap
+                }
             } else {
                 var x = column.x
                 for entry in column.entries {
@@ -300,6 +311,11 @@ enum MenuBarGraphicRenderer {
                 }.max() ?? 0
                 width = stacksLabel ? max(labelWidth, reserved)
                     : labelWidth + (labelWidth > 0 ? style.labelGap : 0) + reserved
+            } else if style == .letters {
+                labelWidth = 0
+                width = entries.reduce(CGFloat.zero) { total, entry in
+                    total + letterPrefixWidth(entry) + valueWidth(for: entry, font: inlineValueFont, fixed: true)
+                } + CGFloat(entries.count - 1) * style.columnGap
             } else {
                 labelWidth = 0
                 width = entries.reduce(0) { result, entry in
@@ -315,6 +331,13 @@ enum MenuBarGraphicRenderer {
         }
         return Layout(style: style, columns: columns,
                       size: NSSize(width: max(22, x - style.columnGap + horizontalInset), height: 22), hiddenCount: hiddenCount)
+    }
+
+    private static let letterFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let inlineValueFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+
+    private static func letterPrefixWidth(_ entry: MenuBarGraphicEntry) -> CGFloat {
+        entry.label.isEmpty ? 0 : textWidth(entry.label, font: letterFont) + 2
     }
 
     private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)

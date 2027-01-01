@@ -230,11 +230,12 @@ struct MenuBarEditor: View {
             let minimumScale: CGFloat = style == .twoLinesIcons ? 1 : 1.25
             let rows = MenuBarGraphicRenderer.previewRows(
                 entries: viewModel.menuBarGraphicEntries(for: viewModel.menuBarLabelStyle),
-                style: style, width: previewWidth / minimumScale
+                style: style, width: style == .letters ? .greatestFiniteMagnitude : previewWidth / minimumScale
             )
             // Use spare room for magnification before wrapping the network pair.
             let widest = rows.map { $0.size.width }.max() ?? 1
-            let scale = min(1.25, max(minimumScale, previewWidth / max(widest, 1)))
+            let fit = previewWidth / max(widest, 1)
+            let scale = style == .letters ? min(1, fit) : min(1.25, max(minimumScale, fit))
             VStack(spacing: 4) {
                 ForEach(rows.indices, id: \.self) { index in
                     Image(nsImage: MenuBarGraphicRenderer.image(for: rows[index]))

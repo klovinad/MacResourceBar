@@ -949,7 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         case .compact:
             NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .icons:
+        case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
             NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         }
     }
