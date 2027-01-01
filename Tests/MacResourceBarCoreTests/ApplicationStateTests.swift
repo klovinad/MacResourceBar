@@ -111,7 +111,7 @@ final class ApplicationStateTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = MenuBarPreferences(defaults: defaults)
         let first = MenuBarViewModel(preferences: preferences, startMonitoring: false)
-        first.setMenuBarLabelStyle(.mini)
+        first.setMenuBarLabelStyle(.letters)
         first.setAppResourceFilter(.cpu)
         first.setAppDisplayThreshold(25)
         first.setActiveAppsOnly(false)
@@ -119,7 +119,7 @@ final class ApplicationStateTests: XCTestCase {
         first.setAppSearchText("temporary search")
         let expectedOrder = first.trayMetricOrder
         let reloaded = MenuBarViewModel(preferences: MenuBarPreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))), startMonitoring: false)
-        XCTAssertEqual(reloaded.menuBarLabelStyle, .mini)
+        XCTAssertEqual(reloaded.menuBarLabelStyle, .letters)
         XCTAssertEqual(reloaded.appResourceFilter, .cpu)
         XCTAssertEqual(reloaded.appDisplayThresholdBytesPerSecond, 25)
         XCTAssertEqual(reloaded.trayMetricOrder, expectedOrder)
@@ -145,22 +145,21 @@ final class ApplicationStateTests: XCTestCase {
         let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
         for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             model.setMenuBarLabelStyle(style)
-            // Text styles combine unavailable network directions into one slot.
-            let baseCount = style.graphicStyle == nil ? 2 : 3
+            let baseCount = 3 // CPU and both network directions
             model.applyExternalDiskSample([disk("volume-a", bsd: "disk4"), disk("volume-b", bsd: "disk5")])
-            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 2)
+            XCTAssertEqual(model.menuBarGraphicEntries(for: style).count, baseCount + 2)
             model.applyExternalDiskSample([disk("volume-b", bsd: "disk5")])
-            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 1)
+            XCTAssertEqual(model.menuBarGraphicEntries(for: style).count, baseCount + 1)
             XCTAssertFalse(model.menuBarAccessibilityComponents.contains { $0.contains("Backup") })
             model.applyExternalDiskSample([])
-            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount)
+            XCTAssertEqual(model.menuBarGraphicEntries(for: style).count, baseCount)
             XCTAssertEqual(model.orderedVisibleTrayMetrics, [.cpu, .network])
             XCTAssertFalse(model.menuBarTitle.contains("EXT"))
             XCTAssertEqual(preferences.selectedExternalDiskIDs, ["volume-a", "volume-b"])
             // The same physical selection returns even with a new BSD identifier.
             model.applyExternalDiskSample([disk("volume-a", bsd: "disk9", available: false)])
             XCTAssertEqual(model.orderedVisibleTrayMetrics, [.cpu, .externalDisk, .network])
-            XCTAssertEqual(model.menuBarDisplaySlots(for: style).count, baseCount + 1)
+            XCTAssertEqual(model.menuBarGraphicEntries(for: style).count, baseCount + 1)
             XCTAssertTrue(model.menuBarAccessibilityComponents.contains { $0 == "Backup unavailable" })
             model.applyExternalDiskSample([disk("volume-a", bsd: "disk9")])
             XCTAssertFalse(model.menuBarAccessibilityComponents.contains { $0 == "Backup unavailable" })
@@ -181,7 +180,7 @@ final class ApplicationStateTests: XCTestCase {
         preferences.externalDiskSelectionModeRawValue = "all"
         let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
         for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
-            XCTAssertEqual(model.menuBarDisplaySlots(for: style).map(\.id), ["status-item-fallback"])
+            XCTAssertEqual(model.menuBarGraphicEntries(for: style).map(\.id), ["status-item-fallback"])
         }
         XCTAssertEqual(model.menuBarAccessibilityComponents, ["MacResourceBar, no selected external disks connected"])
         XCTAssertTrue(model.trayMetricEnabled(.externalDisk))

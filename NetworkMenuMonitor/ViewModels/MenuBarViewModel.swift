@@ -84,60 +84,24 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     enum MenuBarLabelStyle: String, CaseIterable, Identifiable {
-        case twoLines
-        case twoLinesCompact
         case twoLinesIcons
         case letters
-        case icons
-        case full
-        case compact
-        case mini
 
         var id: String { rawValue }
 
         var label: String {
             switch self {
-            case .twoLines: "Two lines"
-            case .twoLinesCompact: "Two lines compact"
             case .twoLinesIcons: "Labels above values"
             case .letters: "Letters"
-            case .icons: "Icons"
-            case .full: "Full"
-            case .compact: "Compact"
-            case .mini: "Mini"
             }
         }
 
         var helpText: String {
             switch self {
-            case .twoLines: "Two rows in each column. Network download and upload stay together."
-            case .twoLinesCompact: "Two rows with short units and closer columns. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
             case .twoLinesIcons: "Each reading sits below its label. MAC is the internal drive. Network arrows show download and upload. B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second."
             case .letters: "One row. T temperature, C CPU, G GPU, R RAM, D internal disk. External disks use their initials. ↓ download, ↑ upload."
-            case .icons: "One row with larger values followed by resource icons."
-            case .full: "Readable labels with compact rates."
-            case .compact: "Short labels with clear separators."
-            case .mini: "Smallest format that keeps values and directions clear."
             }
         }
-
-        var graphicStyle: MenuBarGraphicRenderer.Style? {
-            switch self {
-            case .twoLines: .twoLines
-            case .twoLinesCompact: .twoLinesCompact
-            case .twoLinesIcons: .twoLinesIcons
-            case .letters: .letters
-            case .icons: .icons
-            case .full, .compact, .mini: nil
-            }
-        }
-    }
-
-    struct MenuBarDisplaySlot: Equatable {
-        let id: String
-        let text: String
-        let widthTemplate: String
-        var pairID: String? = nil
     }
 
     @Published private(set) var totalDownloadBytesPerSecond: Double = 0
@@ -168,7 +132,7 @@ final class MenuBarViewModel: ObservableObject {
     @Published private(set) var compressedMemoryBytes: UInt64?
     @Published private(set) var swapUsedBytes: UInt64?
     @Published private(set) var memoryPressure: SystemMetricsSample.MemoryPressure = .normal
-    var menuBarTitle: String { menuBarDisplayComponents.joined(separator: menuBarComponentSeparator) }
+    var menuBarTitle: String { menuBarDisplayComponents(for: menuBarLabelStyle).joined(separator: " ") }
     let trayNeedsUpdate = PassthroughSubject<Void, Never>()
     @Published var launchAtLoginEnabled = LaunchAtLoginService.isEnabled
     @Published var appDisplayThresholdBytesPerSecond: Double
@@ -275,9 +239,17 @@ final class MenuBarViewModel: ObservableObject {
         networkSource = NetworkTotalsMonitor.Source(
             rawValue: preferences.networkSourceRawValue ?? ""
         ) ?? .primary
-        menuBarLabelStyle = MenuBarLabelStyle(
-            rawValue: preferences.menuBarLabelStyleRawValue ?? ""
-        ) ?? .compact
+        let storedStyle = preferences.menuBarLabelStyleRawValue
+        switch storedStyle {
+        case "twoLines", "twoLinesCompact":
+            menuBarLabelStyle = .twoLinesIcons
+            preferences.menuBarLabelStyleRawValue = MenuBarLabelStyle.twoLinesIcons.rawValue
+        case "icons", "full", "compact", "mini":
+            menuBarLabelStyle = .letters
+            preferences.menuBarLabelStyleRawValue = MenuBarLabelStyle.letters.rawValue
+        default:
+            menuBarLabelStyle = storedStyle.flatMap(MenuBarLabelStyle.init(rawValue:)) ?? .twoLinesIcons
+        }
 
         let storedOrder = preferences.trayMetricOrderRawValues
             .compactMap { TrayMetric(rawValue: $0) }
@@ -635,78 +607,24 @@ final class MenuBarViewModel: ObservableObject {
         return base.filter { $0 != .externalDisk || !externalDiskActivities.isEmpty }
     }
 
-    var menuBarDisplayComponents: [String] {
-        menuBarDisplayComponents(for: menuBarLabelStyle)
-    }
-
     func menuBarDisplayComponents(for style: MenuBarLabelStyle) -> [String] {
-        menuBarDisplaySlots(for: style).map(\.text)
-    }
-
-    func menuBarWidthTemplateComponents(for style: MenuBarLabelStyle) -> [String] {
-        menuBarDisplaySlots(for: style).map(\.widthTemplate)
-    }
-
-    func menuBarDisplaySlots(for style: MenuBarLabelStyle) -> [MenuBarDisplaySlot] {
-        if style.graphicStyle != nil {
-            return menuBarGraphicEntries(for: style).map {
-                MenuBarDisplaySlot(id: $0.id, text: "\($0.label) \($0.value)",
-                                   widthTemplate: "\($0.label) \($0.widthTemplate)")
-            }
-        }
-        let slots = orderedVisibleTrayMetrics.flatMap { metric in
-            trayDisplaySlots(for: metric, style: style).map { slot in
-                var result = slot
-                result.pairID = metric == .network ? "network" : nil
-                return result
-            }
-        }
-        guard slots.isEmpty else { return slots }
-
-        // An explicitly empty external-disk selection is valid, but the last
-        // visible metric must never collapse into an invisible click target.
-        return [MenuBarDisplaySlot(
-            id: "status-item-fallback",
-            text: "MRB",
-            widthTemplate: "MRB"
-        )]
-    }
-
-    var menuBarMiniDisplaySlots: [MenuBarDisplaySlot] {
-        menuBarDisplaySlots(for: .mini)
+        menuBarGraphicEntries(for: style).map { "\($0.label) \($0.value)" }
     }
 
     func menuBarGraphicEntries(for style: MenuBarLabelStyle) -> [MenuBarGraphicEntry] {
-        let detailed = style == .twoLines
         let letters = style == .letters
-        let shortUnits = style == .twoLinesCompact || style == .twoLinesIcons || letters
-        func rate(_ bytes: Double) -> String {
-            if style == .twoLinesIcons || letters { return ByteRateFormatter.iconMenuRate(for: bytes) }
-            return detailed || shortUnits ? ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: shortUnits)
-                : readableMiniTrayRate(for: bytes)
-        }
-        let rateTemplate = switch style {
-        case .twoLines: "1023.9MB/s"
-        case .twoLinesCompact: "1023.9M"
-        case .twoLinesIcons, .letters: ByteRateFormatter.iconRateTemplate
-        default: "999M"
-        }
-        func networkRate(_ bytes: Double) -> String {
-            if shortUnits { return rate(bytes) }
-            return detailed ? ByteRateFormatter.networkFullMenuRate(for: bytes)
-                : ByteRateFormatter.networkMenuRate(for: bytes)
-        }
-        let networkTemplate = detailed ? "999+ MB/s" : rateTemplate
+        let rateTemplate = ByteRateFormatter.iconRateTemplate
+        func rate(_ bytes: Double) -> String { ByteRateFormatter.iconMenuRate(for: bytes) }
         let entries = orderedVisibleTrayMetrics.flatMap { metric -> [MenuBarGraphicEntry] in
             switch metric {
             case .network:
                 return [
                     MenuBarGraphicEntry(id: "network-download", label: "↓",
-                        value: networkTotalsLastUpdatedAt == nil ? "N/A" : networkRate(totalDownloadBytesPerSecond),
-                        widthTemplate: networkTemplate, symbolName: "arrow.down", pairID: "network"),
+                        value: networkTotalsLastUpdatedAt == nil ? "N/A" : rate(totalDownloadBytesPerSecond),
+                        widthTemplate: rateTemplate, symbolName: "arrow.down", pairID: "network"),
                     MenuBarGraphicEntry(id: "network-upload", label: "↑",
-                        value: networkTotalsLastUpdatedAt == nil ? "N/A" : networkRate(totalUploadBytesPerSecond),
-                        widthTemplate: networkTemplate, symbolName: "arrow.up", pairID: "network")
+                        value: networkTotalsLastUpdatedAt == nil ? "N/A" : rate(totalUploadBytesPerSecond),
+                        widthTemplate: rateTemplate, symbolName: "arrow.up", pairID: "network")
                 ]
             case .gpu:
                 return [MenuBarGraphicEntry(id: metric.rawValue, label: letters ? "G" : "GPU", value: formattedGPUUsage,
@@ -734,7 +652,7 @@ final class MenuBarViewModel: ObservableObject {
                 return externalDiskActivities.map { disk in
                     MenuBarGraphicEntry(id: "external-disk-\(disk.persistentID)", label: externalDiskShortLabel(disk, initial: letters),
                         value: disk.activityIsAvailable ? rate(disk.readBytesPerSecond + disk.writeBytesPerSecond) : "N/A",
-                        widthTemplate: rateTemplate, symbolName: "externaldrive", showsLabelWithIcon: true)
+                        widthTemplate: rateTemplate, symbolName: "externaldrive")
                 }
             }
         }
@@ -756,14 +674,6 @@ final class MenuBarViewModel: ObservableObject {
         externalDiskSelectionMode == .selected
             && !availableExternalDiskActivities.isEmpty
             && externalDiskActivities.isEmpty
-    }
-
-    var menuBarComponentSeparator: String {
-        menuBarComponentSeparator(for: menuBarLabelStyle)
-    }
-
-    func menuBarComponentSeparator(for style: MenuBarLabelStyle) -> String {
-        " "
     }
 
     var formattedGPUUsage: String {
@@ -1150,405 +1060,6 @@ final class MenuBarViewModel: ObservableObject {
         selectedTrayMetrics = Self.normalizedSelectedMetrics(selectedTrayMetrics, using: trayMetricOrder)
         persistTrayConfiguration()
         trayNeedsUpdate.send()
-    }
-
-    private func miniTraySlots(for metric: TrayMetric) -> [MenuBarDisplaySlot] {
-        let diskBytesPerSecond = max(diskActivityMBPerSecond, 0) * 1024 * 1024
-
-        switch metric {
-        case .network:
-            guard networkTotalsLastUpdatedAt != nil else {
-                return [MenuBarDisplaySlot(id: metric.rawValue, text: "NET N/A", widthTemplate: "NET 999M")]
-            }
-            return [
-                MenuBarDisplaySlot(
-                    id: "network-download",
-                    text: "↓ \(ByteRateFormatter.networkMenuRate(for: totalDownloadBytesPerSecond))",
-                    widthTemplate: "↓ 999M"
-                ),
-                MenuBarDisplaySlot(
-                    id: "network-upload",
-                    text: "↑ \(ByteRateFormatter.networkMenuRate(for: totalUploadBytesPerSecond))",
-                    widthTemplate: "↑ 999M"
-                )
-            ]
-        case .cpu:
-            return [
-                MenuBarDisplaySlot(
-                    id: metric.rawValue,
-                    text: cpuMetricIsAvailable
-                        ? miniGaugeText(prefix: "C", value: cpuUsagePercent, suffix: "%")
-                        : "C N/A",
-                    widthTemplate: "C 999%"
-                )
-            ]
-        case .gpu:
-            let text = gpuUsagePercent.map { miniGaugeText(prefix: "G", value: $0, suffix: "%") } ?? "G N/A"
-            return [MenuBarDisplaySlot(id: metric.rawValue, text: text, widthTemplate: "G 999%")]
-        case .cpuTemp:
-            return [
-                MenuBarDisplaySlot(
-                    id: metric.rawValue,
-                    text: cpuTemperatureCelsius.map {
-                        miniGaugeText(prefix: "T", value: $0, suffix: "°")
-                    } ?? "T N/A",
-                    widthTemplate: "T 999°"
-                )
-            ]
-        case .memory:
-            return [
-                MenuBarDisplaySlot(
-                    id: metric.rawValue,
-                    text: memoryMetricIsAvailable
-                        ? miniGaugeText(prefix: "R", value: memoryUsagePercent, suffix: "%")
-                        : "R N/A",
-                    widthTemplate: "R 999%"
-                )
-            ]
-        case .disk:
-            return [
-                MenuBarDisplaySlot(
-                    id: metric.rawValue,
-                    text: diskMetricIsAvailable
-                        ? "D \(readableMiniTrayRate(for: diskBytesPerSecond))"
-                        : "D N/A",
-                    widthTemplate: "D 999M"
-                )
-            ]
-        case .externalDisk:
-            guard !externalDiskActivities.isEmpty else {
-                if externalDiskSelectionIsExplicitlyEmpty {
-                    return []
-                }
-                return [
-                    MenuBarDisplaySlot(
-                        id: "external-disk-unavailable",
-                        text: "EXT N/A",
-                        widthTemplate: "EXT 999M"
-                    )
-                ]
-            }
-
-            return externalDiskActivities.map { disk in
-                let label = externalDiskShortLabel(disk)
-                guard disk.activityIsAvailable else {
-                    return MenuBarDisplaySlot(
-                        id: "external-disk-\(disk.persistentID)",
-                        text: "\(label) N/A",
-                        widthTemplate: "\(label) 999M"
-                    )
-                }
-                let bytesPerSecond = disk.readBytesPerSecond + disk.writeBytesPerSecond
-                return MenuBarDisplaySlot(
-                    id: "external-disk-\(disk.persistentID)",
-                    text: "\(label) \(readableMiniTrayRate(for: bytesPerSecond))",
-                    widthTemplate: "\(label) 999M"
-                )
-            }
-        }
-    }
-
-    private func trayDisplaySlots(
-        for metric: TrayMetric,
-        style: MenuBarLabelStyle
-    ) -> [MenuBarDisplaySlot] {
-        if style == .mini {
-            return miniTraySlots(for: metric)
-        }
-
-        let components = trayComponents(for: metric, style: style)
-        let templates = trayWidthTemplates(for: metric, style: style)
-        return zip(components, templates).enumerated().map { index, pair in
-            MenuBarDisplaySlot(
-                id: "\(style.rawValue)-\(metric.rawValue)-\(index)",
-                text: pair.0,
-                widthTemplate: pair.1
-            )
-        }
-    }
-
-    private func trayWidthTemplates(
-        for metric: TrayMetric,
-        style: MenuBarLabelStyle
-    ) -> [String] {
-        switch metric {
-        case .network:
-            guard networkTotalsLastUpdatedAt != nil else {
-                switch style {
-                case .full: return ["Network N/A"]
-                case .compact, .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["NET N/A"]
-                }
-            }
-            switch style {
-            case .full: return ["Network ↓ 999+ MB/s", "↑ 999+ MB/s"]
-            case .compact: return ["↓ 999M", "↑ 999M"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return miniTraySlots(for: metric).map(\.widthTemplate)
-            }
-        case .cpu:
-            guard cpuMetricIsAvailable else {
-                switch style {
-                case .full, .compact: return ["CPU N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["C N/A"]
-                }
-            }
-            switch style {
-            case .full, .compact: return ["CPU 100%"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["C 100%"]
-            }
-        case .gpu:
-            return [style == .full || style == .compact ? "GPU 100%" : "G 100%"]
-        case .cpuTemp:
-            switch style {
-            case .full: return ["Temp 100°C"]
-            case .compact: return ["T 100°"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["T 100°"]
-            }
-        case .memory:
-            guard memoryMetricIsAvailable else {
-                switch style {
-                case .full: return ["Memory N/A"]
-                case .compact: return ["RAM N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["R N/A"]
-                }
-            }
-            switch style {
-            case .full: return ["Memory 100%"]
-            case .compact: return ["RAM 100%"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["R 100%"]
-            }
-        case .disk:
-            guard diskMetricIsAvailable else {
-                return [style == .full ? "Disk N/A" : "D N/A"]
-            }
-            switch style {
-            case .full: return ["Disk 1023.9M"]
-            case .compact: return ["D 999M"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["D 999M"]
-            }
-        case .externalDisk:
-            guard !externalDiskActivities.isEmpty else {
-                if externalDiskSelectionIsExplicitlyEmpty {
-                    return []
-                }
-                switch style {
-                case .full: return ["External disks N/A"]
-                case .compact: return ["EXT N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["EXT 999M"]
-                }
-            }
-
-            return externalDiskActivities.map { disk in
-                let maximumRate = style == .full ? "1023.9M" : "999M"
-                return "\(externalDiskShortLabel(disk)) \(maximumRate)"
-            }
-        }
-    }
-
-    private func trayComponents(
-        for metric: TrayMetric,
-        style: MenuBarLabelStyle
-    ) -> [String] {
-        if style == .mini {
-            return miniTraySlots(for: metric).map(\.text)
-        }
-
-        let diskBytesPerSecond = max(diskActivityMBPerSecond, 0) * 1024 * 1024
-
-        switch metric {
-        case .network:
-            guard networkTotalsLastUpdatedAt != nil else {
-                return [style == .full ? "Network N/A" : "NET N/A"]
-            }
-            switch style {
-            case .full:
-                return [
-                    "Network ↓ \(ByteRateFormatter.networkFullMenuRate(for: totalDownloadBytesPerSecond))",
-                    "↑ \(ByteRateFormatter.networkFullMenuRate(for: totalUploadBytesPerSecond))"
-                ]
-            case .compact:
-                return [
-                    "↓ \(ByteRateFormatter.networkMenuRate(for: totalDownloadBytesPerSecond))",
-                    "↑ \(ByteRateFormatter.networkMenuRate(for: totalUploadBytesPerSecond))"
-                ]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                return [
-                    "↓ \(ByteRateFormatter.networkMenuRate(for: totalDownloadBytesPerSecond))",
-                    "↑ \(ByteRateFormatter.networkMenuRate(for: totalUploadBytesPerSecond))"
-                ]
-            }
-        case .cpu:
-            guard cpuMetricIsAvailable else {
-                switch style {
-                case .full, .compact: return ["CPU N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["C N/A"]
-                }
-            }
-            switch style {
-            case .full:
-                return [String(format: "CPU %.0f%%", cpuUsagePercent)]
-            case .compact:
-                return [String(format: "CPU %.0f%%", cpuUsagePercent)]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                return [String(format: "C%.0f%%", cpuUsagePercent)]
-            }
-        case .gpu:
-            let prefix = style == .full || style == .compact ? "GPU " : "G"
-            return [prefix + formattedGPUUsage]
-        case .cpuTemp:
-            guard let cpuTemperatureCelsius else {
-                switch style {
-                case .full: return ["Temp N/A"]
-                case .compact, .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["T N/A"]
-                }
-            }
-            switch style {
-            case .full:
-                return [String(format: "Temp %.0f°C", cpuTemperatureCelsius)]
-            case .compact:
-                return [String(format: "T %.0f°", cpuTemperatureCelsius)]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                return [String(format: "T%.0f°", cpuTemperatureCelsius)]
-            }
-        case .memory:
-            guard memoryMetricIsAvailable else {
-                switch style {
-                case .full: return ["Memory N/A"]
-                case .compact: return ["RAM N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["R N/A"]
-                }
-            }
-            switch style {
-            case .full:
-                return [String(format: "Memory %.0f%%", memoryUsagePercent)]
-            case .compact:
-                return [String(format: "RAM %.0f%%", memoryUsagePercent)]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                return [String(format: "R%.0f%%", memoryUsagePercent)]
-            }
-        case .disk:
-            guard diskMetricIsAvailable else {
-                switch style {
-                case .full: return ["Disk N/A"]
-                case .compact, .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["D N/A"]
-                }
-            }
-            switch style {
-            case .full:
-                return ["Disk \(compactTrayRate(for: diskBytesPerSecond))"]
-            case .compact:
-                return ["D \(readableMiniTrayRate(for: diskBytesPerSecond))"]
-            case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                return ["D\(miniTrayRate(for: diskBytesPerSecond))"]
-            }
-        case .externalDisk:
-            guard !externalDiskActivities.isEmpty else {
-                if externalDiskSelectionIsExplicitlyEmpty {
-                    return []
-                }
-                switch style {
-                case .full: return ["External disks N/A"]
-                case .compact: return ["EXT N/A"]
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons: return ["X N/A"]
-                }
-            }
-
-            return externalDiskActivities.map { disk in
-                guard disk.activityIsAvailable else {
-                    let label = externalDiskShortLabel(disk)
-                    return "\(label) N/A"
-                }
-                let bytesPerSecond = disk.readBytesPerSecond + disk.writeBytesPerSecond
-                switch style {
-                case .full:
-                    return "\(externalDiskShortLabel(disk)) "
-                        + compactTrayRate(for: bytesPerSecond)
-                case .compact:
-                    return "\(externalDiskShortLabel(disk)) "
-                        + readableMiniTrayRate(for: bytesPerSecond)
-                case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-                    return "\(externalDiskShortLabel(disk)):"
-                        + miniTrayRate(for: bytesPerSecond)
-                }
-            }
-        }
-    }
-
-    private func compactTrayRate(for bytesPerSecond: Double) -> String {
-        guard bytesPerSecond >= 0.5 else { return "0M" }
-
-        let compact = ByteRateFormatter.stableMenuRate(
-            for: bytesPerSecond,
-            preferredUnitIndex: nil
-        ).text
-            .replacingOccurrences(of: "TB/s", with: "T")
-            .replacingOccurrences(of: "GB/s", with: "G")
-            .replacingOccurrences(of: "MB/s", with: "M")
-            .replacingOccurrences(of: "KB/s", with: "K")
-            .replacingOccurrences(of: "B/s", with: "B")
-
-        for unit in ["B", "K", "M", "G", "T"] where compact.hasSuffix(".0\(unit)") {
-            return String(compact.dropLast(3)) + unit
-        }
-        return compact
-    }
-
-    private func miniTrayRate(for bytesPerSecond: Double) -> String {
-        let value = max(bytesPerSecond, 0)
-        guard value >= 0.5 else { return "0B" }
-
-        let units = ["B", "K", "M", "G", "T", "P", "E"]
-        var scaled = value
-        var unitIndex = 0
-        while scaled >= 1024, unitIndex < units.count - 1 {
-            scaled /= 1024
-            unitIndex += 1
-        }
-
-        let roundingFactor = scaled >= 10 ? 1.0 : 10.0
-        scaled = (scaled * roundingFactor).rounded() / roundingFactor
-        // Mini is a glanceable four-character rate. Promote slightly
-        // before the binary boundary instead of emitting values such as
-        // "1023M", which would widen every field in the status item.
-        if scaled >= 1000, unitIndex < units.count - 1 {
-            scaled /= 1024
-            unitIndex += 1
-        }
-        if scaled >= 1000 {
-            scaled = 999
-        }
-
-        let number: String
-        if scaled >= 10 {
-            number = String(format: "%.0f", scaled)
-        } else {
-            number = String(format: "%.1f", scaled)
-                .replacingOccurrences(of: ".0", with: "")
-        }
-        return number + units[unitIndex]
-    }
-
-    private func readableMiniTrayRate(for bytesPerSecond: Double) -> String {
-        let rate = miniTrayRate(for: bytesPerSecond)
-        if rate == "0B" {
-            return "0.0M"
-        }
-
-        guard
-            rate.count == 2,
-            let unit = rate.last,
-            ["B", "K", "M", "G", "T", "P", "E"].contains(String(unit))
-        else {
-            return rate
-        }
-        return "\(rate.dropLast()).0\(unit)"
-    }
-
-    /// Keep the label/value boundary explicit at every magnitude. The slot
-    /// template reserves the possible third digit, so following metrics stay
-    /// fixed when a value crosses 100.
-    private func miniGaugeText(prefix: String, value: Double, suffix: String) -> String {
-        let rounded = min(max(Int(value.rounded()), 0), 999)
-        return "\(prefix) \(rounded)\(suffix)"
     }
 
     private func accessibilityTrayComponents(for metric: TrayMetric) -> [String] {

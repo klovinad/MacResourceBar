@@ -39,20 +39,20 @@ Search, filter or sort the app table. Memory thresholds use bytes. Disk and netw
 
 ## Menu Bar Styles
 
-Choose a style in the dashboard header or **Settings**. Click a metric icon to show or hide it. Drag the icons to change their order. The preview changes immediately. Your choices persist across launches. The three two-line layouts use fixed-width columns.
+Choose a style in the dashboard header or **Settings**. Click a metric icon to show or hide it. Drag the icons to change their order. The preview changes immediately. Your choices persist across launches. Both styles use fixed-width columns.
 
 Enable **GPU** in Settings to show the busiest GPU’s utilization next to CPU. Open **15 min → GPU** to inspect its history. A reading of `0%` means idle. `N/A` means the driver did not provide a device utilization reading.
 
 | Style | Actual menu bar |
 | --- | --- |
-| **Two lines** | ![Two lines with text labels and full rate units](Docs/tray-two-lines.png) |
-| **Two lines compact** | ![Two lines compact with short rate units](Docs/tray-two-lines-compact.png) |
 | **Labels above values** | ![Temperature, CPU, GPU, RAM and individual drive readings below their labels, with network arrows](Docs/tray-two-lines-icons.png) |
 | **Letters** | ![One row with a letter to the left of each reading](Docs/tray-letters.png) |
 
 **Letters** shows a single row of large readings. T shows CPU temperature, C CPU usage, G GPU usage, R memory usage and D internal disk activity. Each external drive uses its initial, with a disk number when initials clash. The arrows show download and upload.
 
-**Icons**, **Full**, **Compact** and **Mini** provide other single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
+On upgrade, older two-row styles switch to **Labels above values** and older single-row styles switch to **Letters**. Your metrics keep their order.
+
+On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
 
 ![Settings with a live menu bar preview, metric icons, launch at login and refresh interval](Docs/macresourcebar-settings.png)
 

@@ -4,6 +4,42 @@ import XCTest
 
 final class MenuBarGraphicLayoutTests: XCTestCase {
     @MainActor
+    func testStyleChoicesAndMigrationPreserveRowCountAndMetricOrder() throws {
+        let suite = "MacResourceBar.styles.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        let metrics = ["memory", "cpu", "network"]
+        preferences.trayMetricRawValues = metrics
+        preferences.trayMetricOrderRawValues = metrics
+        typealias Style = MenuBarViewModel.MenuBarLabelStyle
+        XCTAssertEqual(Style.allCases.map(\.label), ["Labels above values", "Letters"])
+        let cases: [(String?, Style)] = [
+            (nil, .twoLinesIcons), ("unknown", .twoLinesIcons),
+            ("twoLines", .twoLinesIcons), ("twoLinesCompact", .twoLinesIcons),
+            ("icons", .letters), ("full", .letters), ("compact", .letters), ("mini", .letters),
+            ("twoLinesIcons", .twoLinesIcons), ("letters", .letters)
+        ]
+        for (stored, expected) in cases {
+            preferences.menuBarLabelStyleRawValue = stored
+            let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+            XCTAssertEqual(model.menuBarLabelStyle, expected, stored ?? "new install")
+            XCTAssertEqual(model.orderedVisibleTrayMetrics, [.memory, .cpu, .network])
+            if let stored, stored != "unknown" {
+                XCTAssertEqual(preferences.menuBarLabelStyleRawValue, expected.rawValue)
+            }
+        }
+        let model = MenuBarViewModel(preferences: preferences, startMonitoring: false)
+        model.moveMenuBarLabelStyle(.left)
+        model.moveMenuBarLabelStyle(.left)
+        XCTAssertEqual(model.menuBarLabelStyle, .twoLinesIcons)
+        model.moveMenuBarLabelStyle(.right)
+        model.moveMenuBarLabelStyle(.right)
+        XCTAssertEqual(model.menuBarLabelStyle, .letters)
+        XCTAssertEqual(preferences.menuBarLabelStyleRawValue, "letters")
+    }
+
+    @MainActor
     func testLettersUseOneLargeRowWithoutChangingTheSavedMetricsOrOtherStyles() throws {
         let suite = "MacResourceBar.letters.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -26,7 +62,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         model.setMenuBarLabelStyle(.letters)
         let entries = model.menuBarGraphicEntries(for: .letters)
         let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .letters)
-        XCTAssertFalse(layout.style.isTwoLines)
+        XCTAssertEqual(layout.style, .letters)
         XCTAssertEqual(layout.columns.map { $0.entries.map(\.label) },
                        [["T"], ["C"], ["G"], ["R"], ["D"], ["S"], ["↓", "↑"]])
         XCTAssertEqual(entries.map(\.value), original.map(\.value))
@@ -82,7 +118,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         XCTAssertEqual(model.menuBarLabelStyle.label, "Labels above values")
         let disks = ["SAN", "BAC", "SSD", "WOR"].map {
             MenuBarGraphicEntry(id: $0, label: $0, value: "1023M", widthTemplate: ByteRateFormatter.iconRateTemplate,
-                                symbolName: "externaldrive", showsLabelWithIcon: true)
+                                symbolName: "externaldrive")
         }
         let network = ["↓", "↑"].map {
             MenuBarGraphicEntry(id: $0, label: $0, value: "0B", widthTemplate: ByteRateFormatter.iconRateTemplate,
@@ -96,7 +132,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         XCTAssertEqual(layout.hiddenCount, 0)
         let split = ["SANR", "SANW"].map {
             MenuBarGraphicEntry(id: $0, label: $0, value: "0B", widthTemplate: ByteRateFormatter.iconRateTemplate,
-                                symbolName: nil, showsLabelWithIcon: true, pairID: "external-1")
+                                symbolName: nil, pairID: "external-1")
         }
         let wrapped = MenuBarGraphicRenderer.previewRows(entries: disks + split + network, style: .twoLinesIcons, width: 72)
         XCTAssertEqual(wrapped.flatMap(\.columns).map(\.entries), disks.map { [$0] } + [split, network])
@@ -130,11 +166,11 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
 
     @MainActor
     func testChangingDigitsAndLabelsMatchFreshRenderingAtBothScales() throws {
-        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons, .letters] {
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             func entries(_ label: String, _ value: String) -> [MenuBarGraphicEntry] {
                 [gauge("cpu", value: value), MenuBarGraphicEntry(
                     id: "disk", label: label, value: "1M", widthTemplate: "999M",
-                    symbolName: "externaldrive", showsLabelWithIcon: true)]
+                    symbolName: "externaldrive")]
             }
             func render(_ label: String, _ value: String) throws -> [Data] {
                 let layout = MenuBarGraphicRenderer.layout(entries: entries(label, value), style: style)
@@ -159,7 +195,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
 
     @MainActor
     func testLiveDigitsAndUnavailableValuesKeepColumnPositions() {
-        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons] {
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             let initial = MenuBarGraphicRenderer.layout(entries: [gauge("cpu"), gauge("ram"), gauge("temp")], style: style)
             for value in ["0%", "100%", "N/A"] {
                 let changed = MenuBarGraphicRenderer.layout(entries: [gauge("cpu", value: value), gauge("ram"), gauge("temp")], style: style)
@@ -177,10 +213,10 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         }
         let disks = (0..<12).map {
             MenuBarGraphicEntry(id: "disk-\($0)", label: "SAN", value: "0B", widthTemplate: "1023.9M",
-                                symbolName: "externaldrive", showsLabelWithIcon: true)
+                                symbolName: "externaldrive")
         }
         let entries = [gauge("temp"), gauge("cpu"), gauge("ram")] + disks + network
-        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons] {
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             let full = MenuBarGraphicRenderer.layout(entries: entries, style: style, maximumWidth: .greatestFiniteMagnitude)
             let exact = MenuBarGraphicRenderer.previewRows(entries: entries, style: style, width: full.size.width)
             XCTAssertEqual(exact, [full])
@@ -201,9 +237,9 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                                 widthTemplate: "999+ MB/s", symbolName: "arrow.down", pairID: "network")
         }
         let entries = [gauge("cpu")] + network + [gauge("ram"), gauge("temp")]
-        let full = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLines)
-        XCTAssertEqual(full.columns.map { $0.entries.map(\.id) }, [["cpu"], ["download", "upload"], ["ram", "temp"]])
-        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons] {
+        let full = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
+        XCTAssertEqual(full.columns.map { $0.entries.map(\.id) }, [["cpu"], ["download", "upload"], ["ram"], ["temp"]])
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             for width in [28.0, 80, 140, 240] {
                 let layout = MenuBarGraphicRenderer.layout(entries: entries, style: style, maximumWidth: width)
                 let shown = layout.columns.flatMap(\.entries).filter { $0.id != "overflow" }
@@ -223,7 +259,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
         let preferences = MenuBarPreferences(defaults: defaults)
         preferences.trayMetricRawValues = ["cpu", "memory", "network"]
         preferences.trayMetricOrderRawValues = ["cpu", "memory", "network"]
-        for style in [MenuBarViewModel.MenuBarLabelStyle.twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons] {
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             MenuBarViewModel(preferences: preferences, startMonitoring: false).setMenuBarLabelStyle(style)
             let reloaded = MenuBarViewModel(preferences: preferences, startMonitoring: false)
             XCTAssertEqual(reloaded.menuBarLabelStyle, style)
@@ -347,7 +383,7 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                     widthTemplate: entry.widthTemplate, symbolName: entry.symbolName, pairID: entry.pairID)
             }
             entries.insert(.init(id: "external", label: "SAN", value: rate, widthTemplate: disk.widthTemplate,
-                                 symbolName: "externaldrive", showsLabelWithIcon: true), at: 4)
+                                 symbolName: "externaldrive"), at: 4)
             let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
             XCTAssertEqual(layout.size, NSSize(width: 211, height: 22))
             XCTAssertEqual(layout.hiddenCount, 0)
@@ -415,38 +451,26 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testTwoLineVariantsKeepAllEightValuesAndFixedColumnsAcrossUnits() throws {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        func width(_ text: String) -> CGFloat {
-            NSAttributedString(string: text, attributes: [.font: font]).size().width
-        }
-        var widths: [CGFloat] = []
-        for style in [MenuBarGraphicRenderer.Style.twoLines, .twoLinesCompact, .twoLinesIcons] {
-            let short = style != .twoLines
+    func testBothStylesKeepAllEightValuesAndFixedColumnsAcrossUnits() throws {
+        for style in MenuBarViewModel.MenuBarLabelStyle.allCases {
             func entries(bytes: Double, missing: Bool = false, percent: String = "8%") -> [MenuBarGraphicEntry] {
-                let formatted = style == .twoLinesIcons ? ByteRateFormatter.iconMenuRate(for: bytes)
-                    : ByteRateFormatter.twoLineMenuRate(for: bytes, shortUnits: short)
-                let rate = missing ? "N/A" : formatted
-                let template = style == .twoLinesIcons ? ByteRateFormatter.iconRateTemplate
-                    : (short ? "1023.9M" : "1023.9MB/s")
+                let rate = missing ? "N/A" : ByteRateFormatter.iconMenuRate(for: bytes)
+                let template = ByteRateFormatter.iconRateTemplate
                 return [
                     .init(id: "temp", label: "Temp", value: missing ? "N/A" : "100°", widthTemplate: "100°", symbolName: "thermometer.medium"),
                     gauge("cpu", value: missing ? "N/A" : percent),
                     gauge("ram", value: missing ? "N/A" : percent),
                     .init(id: "disk", label: "Disk", value: rate, widthTemplate: template, symbolName: "internaldrive"),
-                    .init(id: "backup", label: "BAC", value: rate, widthTemplate: template, symbolName: "externaldrive", showsLabelWithIcon: true),
-                    .init(id: "sandisk", label: "SAN", value: rate, widthTemplate: template, symbolName: "externaldrive", showsLabelWithIcon: true),
+                    .init(id: "backup", label: "BAC", value: rate, widthTemplate: template, symbolName: "externaldrive"),
+                    .init(id: "sandisk", label: "SAN", value: rate, widthTemplate: template, symbolName: "externaldrive"),
                     .init(id: "download", label: "↓", value: rate, widthTemplate: template, symbolName: "arrow.down", pairID: "network"),
                     .init(id: "upload", label: "↑", value: rate, widthTemplate: template, symbolName: "arrow.up", pairID: "network")
                 ]
             }
             let initial = MenuBarGraphicRenderer.layout(entries: entries(bytes: 0), style: style)
             XCTAssertEqual(initial.columns.map { $0.entries.map(\.id) },
-                style == .twoLinesIcons
-                    ? [["temp"], ["cpu"], ["ram"], ["disk"], ["backup"], ["sandisk"], ["download", "upload"]]
-                    : [["temp", "cpu"], ["ram", "disk"], ["backup", "sandisk"], ["download", "upload"]])
+                [["temp"], ["cpu"], ["ram"], ["disk"], ["backup"], ["sandisk"], ["download", "upload"]])
             XCTAssertEqual(initial.hiddenCount, 0)
-            widths.append(initial.size.width)
             let rates = (0...4).flatMap { unit in
                 [0.0, 9.6, 99.9, 100, 326.6, 1023, 1023.94, 1023.96].map { $0 * pow(1024, Double(unit)) }
             } + [Double.greatestFiniteMagnitude, .nan]
@@ -471,20 +495,11 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                             XCTAssertFalse(ink, "Ink outside column at \(x) for \(bytes)")
                         }
                     }
-                } else {
-                    for column in updated.columns {
-                        let valueSpace = column.width - column.labelWidth - (column.labelWidth > 0 ? 3 : 0)
-                        for entry in column.entries {
-                            XCTAssertLessThanOrEqual(width(entry.value), valueSpace)
-                        }
-                    }
                 }
             }
             let unavailable = MenuBarGraphicRenderer.layout(entries: entries(bytes: 0, missing: true), style: style)
             XCTAssertEqual(unavailable.size, initial.size)
             XCTAssertEqual(unavailable.columns.map(\.x), initial.columns.map(\.x))
         }
-        XCTAssertLessThan(widths[1], widths[0])
-        XCTAssertLessThan(widths[2], widths[1])
     }
 }

@@ -14,15 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         static let popoverSizeExpanded = NSSize(width: 860, height: 620)
         static let popoverSizeCompact = NSSize(width: 860, height: 620)
         static let minimumStatusItemLength: CGFloat = 28
-        static let statusItemHorizontalPadding: CGFloat = 8
-        static let miniStatusItemHorizontalPadding: CGFloat = 4
-        static let statusItemClipAllowance: CGFloat = 3
         static let minimumPopoverWidth: CGFloat = 648
         static let minimumPopoverHeight: CGFloat = 420
         static let popoverScreenMargin: CGFloat = 8
-        static let fallbackStatusTitle = "…"
-        static let miniStatusLabelValueGap: CGFloat = 4
-        static let miniStatusMinimumGroupGap: CGFloat = 6
     }
 
     let viewModel = MenuBarViewModel()
@@ -33,7 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pendingPanelRelease: DispatchWorkItem?
     private let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
-    private var renderedStatusItemKey: String?
     private var renderedStatusItemToolTip: String?
     private var renderedStatusItemAccessibilityValue: String?
     private var appliedStatusItemLength: CGFloat?
@@ -152,14 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let buttonCell = button.cell as? NSButtonCell {
             buttonCell.highlightsBy = []
             buttonCell.showsStateBy = []
-            // Tab-aligned Mini titles must always remain one physical line.
-            // Without single-line mode AppKit can reflow the title after the
-            // popover detaches, placing it below the menu bar's clip rect.
-            buttonCell.wraps = false
-            buttonCell.usesSingleLineMode = true
-            buttonCell.lineBreakMode = .byClipping
         }
-        button.lineBreakMode = .byClipping
         button.imageScaling = .scaleNone
         button.alignment = .left
         button.image = nil
@@ -179,7 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let existingItem = statusItem {
             NSStatusBar.system.removeStatusItem(existingItem)
             statusItem = nil
-            renderedStatusItemKey = nil
             renderedStatusItemToolTip = nil
             renderedStatusItemAccessibilityValue = nil
             appliedStatusItemLength = nil
@@ -592,46 +577,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private struct StatusItemPresentation {
-        let effectiveStyle: MenuBarViewModel.MenuBarLabelStyle
-        let title: NSAttributedString
         let length: CGFloat
-        var graphicImage: NSImage? = nil
-        var hiddenCount = 0
+        let graphicImage: NSImage
+        let hiddenCount: Int
     }
 
     private func updateStatusItemTitle(force: Bool = false) {
         guard let item = statusItem, let button = item.button else { return }
 
-        let preferredStyle = viewModel.menuBarLabelStyle
-        let basePresentation = statusItemPresentation(preferredStyle: preferredStyle)
-        let usesSelectedForeground = panelVisible
-        let presentation: StatusItemPresentation
-        if usesSelectedForeground, basePresentation.graphicImage == nil {
-            let title = NSMutableAttributedString(attributedString: basePresentation.title)
-            title.addAttribute(
-                .foregroundColor,
-                value: NSColor.selectedMenuItemTextColor,
-                range: NSRange(location: 0, length: title.length)
-            )
-            presentation = StatusItemPresentation(
-                effectiveStyle: basePresentation.effectiveStyle,
-                title: title,
-                length: basePresentation.length,
-                hiddenCount: basePresentation.hiddenCount
-            )
-        } else {
-            presentation = basePresentation
-        }
-        // Include attributed layout and reserved width, not only visible text.
-        // Mini can keep the same characters while its tab stops change after a
-        // disk is connected, renamed, or reordered.
-        let titleKey = "\(usesSelectedForeground)|\(presentation.effectiveStyle.rawValue)|\(presentation.length)|\(presentation.title.hash)|\(presentation.title.string)"
-
-        if renderedStatusItemKey != titleKey {
-            button.attributedTitle = presentation.title
-            renderedStatusItemKey = titleKey
-        }
-
+        let presentation = statusItemPresentation(preferredStyle: viewModel.menuBarLabelStyle)
         if appliedStatusItemLength.map({ abs($0 - presentation.length) > 0.5 }) ?? true {
             item.length = presentation.length
             appliedStatusItemLength = presentation.length
@@ -642,8 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if button.image !== presentation.graphicImage {
             button.image = presentation.graphicImage
         }
-        let position: NSControl.ImagePosition = presentation.graphicImage == nil ? .noImage : .imageOnly
-        if button.imagePosition != position { button.imagePosition = position }
+        if button.imagePosition != .imageOnly { button.imagePosition = .imageOnly }
 
         let accessibilityComponents = viewModel.menuBarAccessibilityComponents
         let accessibilityValue = accessibilityComponents.joined(separator: ", ")
@@ -669,289 +622,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func statusItemPresentation(
         preferredStyle: MenuBarViewModel.MenuBarLabelStyle
     ) -> StatusItemPresentation {
-        if let graphicStyle = preferredStyle.graphicStyle {
-            let entries = viewModel.menuBarGraphicEntries(for: preferredStyle)
-            let maximumWidth = maximumStatusItemLength() - 4
-            if let cached = cachedGraphicPresentation, cached.style == preferredStyle,
-               cached.entries == entries, cached.maximumWidth == maximumWidth {
-                return cached.presentation
-            }
-            let layout = MenuBarGraphicRenderer.layout(entries: entries, style: graphicStyle, maximumWidth: maximumWidth)
-            let presentation = StatusItemPresentation(
-                effectiveStyle: preferredStyle, title: NSAttributedString(string: ""),
-                length: max(Constants.minimumStatusItemLength, layout.size.width + 4),
-                graphicImage: MenuBarGraphicRenderer.image(for: layout),
-                hiddenCount: layout.hiddenCount
-            )
-            cachedGraphicPresentation = (preferredStyle, entries, maximumWidth, presentation)
-            return presentation
+        let entries = viewModel.menuBarGraphicEntries(for: preferredStyle)
+        let maximumWidth = maximumStatusItemLength() - 4
+        if let cached = cachedGraphicPresentation, cached.style == preferredStyle,
+           cached.entries == entries, cached.maximumWidth == maximumWidth {
+            return cached.presentation
         }
-        // Respect the selected format even when it needs an overflow indicator.
-        // Falling through Full -> Compact -> Mini made different selections
-        // display the same text on narrower menu bars.
-        let style = preferredStyle
-        let maximumLength = maximumStatusItemLength()
-        let separator = viewModel.menuBarComponentSeparator(for: style)
-        let slots = viewModel.menuBarDisplaySlots(for: style)
-        let title: NSAttributedString
-        let contentWidth: CGFloat
-        if style == .mini, let miniLayout = miniStatusItemTitle(slots: slots) {
-            title = miniLayout.title
-            contentWidth = miniLayout.width
-        } else {
-            title = statusItemTitle(
-                components: slots.map {
-                    stableStatusItemComponent(text: $0.text, widthTemplate: $0.widthTemplate)
-                },
-                separator: separator,
-                style: style
-            )
-            let template = statusItemTitle(
-                components: slots.map(\.widthTemplate),
-                separator: separator,
-                style: style
-            )
-            contentWidth = max(template.size().width, title.size().width)
-        }
-        let naturalLength = max(
-            Constants.minimumStatusItemLength,
-            ceil(contentWidth)
-                + (style == .mini
-                    ? Constants.miniStatusItemHorizontalPadding
-                    : Constants.statusItemHorizontalPadding)
-                + Constants.statusItemClipAllowance
+        let layout = MenuBarGraphicRenderer.layout(entries: entries, style: preferredStyle, maximumWidth: maximumWidth)
+        let presentation = StatusItemPresentation(
+            length: max(Constants.minimumStatusItemLength, layout.size.width + 4),
+            graphicImage: MenuBarGraphicRenderer.image(for: layout),
+            hiddenCount: layout.hiddenCount
         )
-        if naturalLength <= maximumLength {
-            return StatusItemPresentation(
-                effectiveStyle: style, title: title, length: naturalLength
-            )
-        }
-        return overflowStatusItemPresentation(
-            from: slots, style: style, maximumLength: maximumLength
-        )
-    }
-
-    private func overflowStatusItemPresentation(
-        from slots: [MenuBarViewModel.MenuBarDisplaySlot],
-        style: MenuBarViewModel.MenuBarLabelStyle,
-        maximumLength: CGFloat
-    ) -> StatusItemPresentation {
-        guard !slots.isEmpty else {
-            return StatusItemPresentation(
-                effectiveStyle: style,
-                title: NSAttributedString(string: Constants.fallbackStatusTitle),
-                length: min(Constants.minimumStatusItemLength, maximumLength)
-            )
-        }
-
-        for visibleCount in stride(from: slots.count - 1, through: 0, by: -1) {
-            // Keep both network directions visible or move both into overflow.
-            if visibleCount > 0, let pairID = slots[visibleCount - 1].pairID,
-               slots[visibleCount].pairID == pairID { continue }
-            let hiddenCount = slots.count - visibleCount
-            var candidateSlots = Array(slots.prefix(visibleCount))
-            if hiddenCount > 0 {
-                candidateSlots.append(MenuBarViewModel.MenuBarDisplaySlot(
-                    id: "overflow-count",
-                    text: "+\(hiddenCount)",
-                    widthTemplate: "+99"
-                ))
-            }
-
-            let title: NSAttributedString
-            let contentWidth: CGFloat
-            if style == .mini, let miniLayout = miniStatusItemTitle(slots: candidateSlots) {
-                title = miniLayout.title
-                contentWidth = miniLayout.width
-            } else {
-                let separator = viewModel.menuBarComponentSeparator(for: style)
-                title = statusItemTitle(
-                    components: candidateSlots.map {
-                        stableStatusItemComponent(text: $0.text, widthTemplate: $0.widthTemplate)
-                    },
-                    separator: separator,
-                    style: style
-                )
-                let template = statusItemTitle(
-                    components: candidateSlots.map(\.widthTemplate),
-                    separator: separator,
-                    style: style
-                )
-                contentWidth = max(title.size().width, template.size().width)
-            }
-
-            let length = ceil(contentWidth)
-                + (style == .mini
-                    ? Constants.miniStatusItemHorizontalPadding
-                    : Constants.statusItemHorizontalPadding)
-                + Constants.statusItemClipAllowance
-            if length <= maximumLength {
-                return StatusItemPresentation(
-                    effectiveStyle: style,
-                    title: title,
-                    length: max(min(length, maximumLength), Constants.minimumStatusItemLength),
-                    hiddenCount: hiddenCount
-                )
-            }
-        }
-
-        return StatusItemPresentation(
-            effectiveStyle: style,
-            title: NSAttributedString(string: Constants.fallbackStatusTitle),
-            length: min(Constants.minimumStatusItemLength, maximumLength),
-            hiddenCount: slots.count
-        )
-    }
-
-    private func statusItemTitle(
-        components: [String],
-        separator: String,
-        style: MenuBarViewModel.MenuBarLabelStyle
-    ) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let font = statusItemFont(for: style)
-        let componentAttributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.labelColor
-        ]
-        let separatorAttributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.secondaryLabelColor
-        ]
-
-        for (index, component) in components.enumerated() {
-            if index > 0 {
-                result.append(NSAttributedString(string: separator, attributes: separatorAttributes))
-            }
-            result.append(NSAttributedString(string: component, attributes: componentAttributes))
-        }
-        return result
-    }
-
-    private struct MiniStatusItemLayout {
-        let title: NSAttributedString
-        let width: CGFloat
-    }
-
-    /// Mini keeps a fixed label/value gap and a fixed-width value field for
-    /// every slot. Changing digits cannot move any following metric.
-    private func miniStatusItemTitle(
-        slots: [MenuBarViewModel.MenuBarDisplaySlot]
-    ) -> MiniStatusItemLayout? {
-        let font = statusItemFont(for: .mini)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.labelColor
-        ]
-        let measuredSlots = slots.compactMap { slot -> (
-            component: (label: String, value: String),
-            labelWidth: CGFloat,
-            valueWidth: CGFloat,
-            reservedValueWidth: CGFloat
-        )? in
-            guard
-                let component = splitMiniStatusComponent(slot.text),
-                let template = splitMiniStatusComponent(slot.widthTemplate)
-            else {
-                return nil
-            }
-
-            let valueWidth = miniStatusTextWidth(component.value, attributes: attributes)
-            return (
-                component: component,
-                labelWidth: miniStatusTextWidth(component.label, attributes: attributes),
-                valueWidth: valueWidth,
-                reservedValueWidth: max(
-                    valueWidth,
-                    miniStatusTextWidth(template.value, attributes: attributes)
-                )
-            )
-        }
-        guard measuredSlots.count == slots.count, !measuredSlots.isEmpty else { return nil }
-
-        let groupCount = measuredSlots.count - 1
-        let reservedWidth = measuredSlots.reduce(CGFloat.zero) { result, slot in
-            result
-                + slot.labelWidth
-                + Constants.miniStatusLabelValueGap
-                + slot.reservedValueWidth
-        } + (CGFloat(groupCount) * Constants.miniStatusMinimumGroupGap)
-
-        var title = ""
-        var tabStops: [NSTextTab] = []
-        var currentX: CGFloat = 0
-
-        for (index, slot) in measuredSlots.enumerated() {
-            title += slot.component.label
-            currentX += slot.labelWidth
-
-            let valueStart = currentX + Constants.miniStatusLabelValueGap
-            tabStops.append(NSTextTab(textAlignment: .left, location: valueStart))
-            title += "\t\(slot.component.value)"
-            currentX = valueStart + slot.valueWidth
-
-            if index < measuredSlots.count - 1 {
-                let unusedValueWidth = slot.reservedValueWidth - slot.valueWidth
-                let nextLabelStart = currentX
-                    + unusedValueWidth
-                    + Constants.miniStatusMinimumGroupGap
-                tabStops.append(NSTextTab(textAlignment: .left, location: nextLabelStart))
-                title += "\t"
-                currentX = nextLabelStart
-            }
-        }
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.defaultTabInterval = 0
-        paragraph.lineBreakMode = .byClipping
-        paragraph.tabStops = tabStops
-
-        let attributedTitle = NSMutableAttributedString(string: title, attributes: attributes)
-        attributedTitle.addAttribute(
-            .paragraphStyle,
-            value: paragraph,
-            range: NSRange(location: 0, length: attributedTitle.length)
-        )
-        return MiniStatusItemLayout(title: attributedTitle, width: reservedWidth)
-    }
-
-    private func splitMiniStatusComponent(_ component: String) -> (label: String, value: String)? {
-        guard let separatorIndex = component.firstIndex(of: " ") else { return nil }
-        let valueStart = component.index(after: separatorIndex)
-        return (
-            String(component[..<separatorIndex]),
-            String(component[valueStart...])
-        )
-    }
-
-    private func miniStatusTextWidth(
-        _ text: String,
-        attributes: [NSAttributedString.Key: Any]
-    ) -> CGFloat {
-        NSAttributedString(string: text, attributes: attributes).size().width
-    }
-
-    /// Full and Compact reserve their measured character slots so neither the
-    /// status item nor following metrics move as live values change.
-    private func stableStatusItemComponent(
-        text: String,
-        widthTemplate: String
-    ) -> String {
-        let missingCharacters = max(0, widthTemplate.count - text.count)
-        return text + String(repeating: " ", count: missingCharacters)
-    }
-
-    private func statusItemFont(
-        for style: MenuBarViewModel.MenuBarLabelStyle
-    ) -> NSFont {
-        switch style {
-        case .full:
-            NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
-        case .compact:
-            NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .letters, .icons:
-            NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
-        }
+        cachedGraphicPresentation = (preferredStyle, entries, maximumWidth, presentation)
+        return presentation
     }
 
     private func clearStatusItemHighlight() {

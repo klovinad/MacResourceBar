@@ -222,49 +222,25 @@ struct MenuBarEditor: View {
     }
 
     @ViewBuilder private var preview: some View {
-        if let style = viewModel.menuBarLabelStyle.graphicStyle {
-            let minimumScale: CGFloat = style == .twoLinesIcons ? 1 : 1.25
-            let rows = MenuBarGraphicRenderer.previewRows(
-                entries: viewModel.menuBarGraphicEntries(for: viewModel.menuBarLabelStyle),
-                style: style, width: style == .letters ? .greatestFiniteMagnitude : previewWidth / minimumScale
-            )
-            // Use spare room for magnification before wrapping the network pair.
-            let widest = rows.map { $0.size.width }.max() ?? 1
-            let fit = previewWidth / max(widest, 1)
-            let scale = style == .letters ? min(1, fit) : min(1.25, max(minimumScale, fit))
-            VStack(spacing: 4) {
-                ForEach(rows.indices, id: \.self) { index in
-                    Image(nsImage: MenuBarGraphicRenderer.image(for: rows[index]))
-                        .resizable()
-                        .renderingMode(.template)
-                        .interpolation(.high)
-                        .frame(width: rows[index].size.width * scale, height: rows[index].size.height * scale)
-                        .foregroundStyle(.white)
-                }
+        let style = viewModel.menuBarLabelStyle
+        let rows = MenuBarGraphicRenderer.previewRows(
+            entries: viewModel.menuBarGraphicEntries(for: style),
+            style: style, width: style == .letters ? .greatestFiniteMagnitude : previewWidth
+        )
+        // Use spare room for magnification before wrapping the network pair.
+        let widest = rows.map { $0.size.width }.max() ?? 1
+        let fit = previewWidth / max(widest, 1)
+        let scale = style == .letters ? min(1, fit) : min(1.25, max(1, fit))
+        VStack(spacing: 4) {
+            ForEach(rows.indices, id: \.self) { index in
+                Image(nsImage: MenuBarGraphicRenderer.image(for: rows[index]))
+                    .resizable()
+                    .renderingMode(.template)
+                    .interpolation(.high)
+                    .frame(width: rows[index].size.width * scale, height: rows[index].size.height * scale)
+                    .foregroundStyle(.white)
             }
-        } else {
-            Text(verbatim: previewText)
-                .font(.body.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var previewText: String {
-        // Wrap between metrics, keeping paired rates and units such as MB/s together.
-        var text = ""
-        var previousPair: String?
-        for slot in viewModel.menuBarDisplaySlots(for: viewModel.menuBarLabelStyle) {
-            if !text.isEmpty {
-                let paired = slot.pairID != nil && slot.pairID == previousPair
-                text += paired ? "\u{00a0}" : viewModel.menuBarComponentSeparator
-            }
-            text += slot.text.replacingOccurrences(of: " ", with: "\u{00a0}")
-                .replacingOccurrences(of: "/", with: "/\u{2060}")
-            previousPair = slot.pairID
-        }
-        return text
     }
 
     private func metricRow(_ metric: MenuBarViewModel.TrayMetric, width: CGFloat) -> some View {
