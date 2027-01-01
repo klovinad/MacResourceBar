@@ -981,6 +981,8 @@ struct MenuBarPopoverView: View {
             )
         case .cpu:
             viewModel.formattedCPUUsage
+        case .gpu:
+            viewModel.formattedGPUUsage
         case .cpuTemp:
             viewModel.formattedCPUTemperature
         case .memory:
@@ -996,6 +998,7 @@ struct MenuBarPopoverView: View {
         if let resource = LoadMetric.allCases.first(where: { $0.graph == metric }) {
             return resource.color(scheme)
         }
+        if metric == .gpu { return .indigo }
         return metric == .cpuTemp ? .orange : .teal
     }
 

@@ -31,6 +31,7 @@ struct SystemMetricsSample: Sendable {
     var cadence: TimeInterval? = nil
     let timestamp: Date
     let cpuUsagePercent: Double?
+    var gpuUsagePercent: Double? = nil
     let memoryUsagePercent: Double?
     let compressedMemoryBytes: UInt64?
     let swapUsedBytes: UInt64?
@@ -68,7 +69,8 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         static let disk = CollectionOptions(rawValue: 1 << 2)
         static let temperature = CollectionOptions(rawValue: 1 << 3)
         static let externalDisks = CollectionOptions(rawValue: 1 << 4)
-        static let all: CollectionOptions = [.cpu, .memory, .disk, .temperature, .externalDisks]
+        static let gpu = CollectionOptions(rawValue: 1 << 6)
+        static let all: CollectionOptions = [.cpu, .gpu, .memory, .disk, .temperature, .externalDisks]
     }
 
     struct DiskCounters {
@@ -101,6 +103,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "NetworkMenuMonitor.SystemMetricsMonitor", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var lastPoll: TimeInterval?
+    private let gpuReader = GPUUsageReader()
     private var previousCPUInfo: processor_info_array_t?
     private var previousCPUInfoCount: mach_msg_type_number_t = 0
     private var diskNames: [String] = []
@@ -293,6 +296,7 @@ final class SystemMetricsMonitor: @unchecked Sendable {
         let sample = SystemMetricsSample(
             cadence: pollingInterval, timestamp: HistoryClock.now,
             cpuUsagePercent: cpu,
+            gpuUsagePercent: collectionOptions.contains(.gpu) ? gpuReader.read() : nil,
             memoryUsagePercent: memory?.usagePercent,
             compressedMemoryBytes: memory?.compressedBytes,
             swapUsedBytes: collectionOptions.contains(.memory) ? readSwapUsedBytes() : nil,
@@ -810,5 +814,44 @@ final class SystemMetricsMonitor: @unchecked Sendable {
 
     private func wholeDiskIdentifier(from identifier: String) -> String? {
         PhysicalDiskPolicy.wholeDiskIdentifier(from: identifier)
+    }
+}
+
+final class GPUUsageReader {
+    private let readStatistics: () -> [NSDictionary]
+
+    init(readStatistics: @escaping () -> [NSDictionary] = GPUUsageReader.acceleratorStatistics) {
+        self.readStatistics = readStatistics
+    }
+
+    func read() -> Double? {
+        readStatistics().lazy.compactMap { statistics -> Double? in
+            guard let number = statistics["Device Utilization %"] as? NSNumber,
+                  CFGetTypeID(number) == CFNumberGetTypeID() else { return nil }
+            let percent = number.doubleValue
+            return (0...100).contains(percent) ? percent : nil
+        }.max()
+    }
+
+    private static func acceleratorStatistics() -> [NSDictionary] {
+        var iterator: io_iterator_t = 0
+        guard let matching = IOServiceMatching("IOAccelerator"),
+              IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS,
+              iterator != 0 else { return [] }
+        defer { IOObjectRelease(iterator) }
+
+        var statistics: [NSDictionary] = []
+        while true {
+            let service = IOIteratorNext(iterator)
+            guard service != 0 else { break }
+            defer { IOObjectRelease(service) }
+
+            if let counters = IORegistryEntryCreateCFProperty(
+                service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? NSDictionary {
+                statistics.append(counters)
+            }
+        }
+        return IOIteratorIsValid(iterator) != 0 ? statistics : []
     }
 }

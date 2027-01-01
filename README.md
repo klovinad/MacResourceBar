@@ -41,11 +41,13 @@ Search, filter or sort the app table. Memory thresholds use bytes. Disk and netw
 
 Choose a style in the dashboard header or **Settings**. Click a metric icon to show or hide it. Drag the icons to change their order. The preview changes immediately. Your choices persist across launches. The three two-line layouts use fixed-width columns.
 
+Enable **GPU** in Settings to show the busiest GPU’s utilization next to CPU. Open **15 min → GPU** to inspect its history. A reading of `0%` means idle. `N/A` means the driver did not provide a device utilization reading.
+
 | Style | Actual menu bar |
 | --- | --- |
 | **Two lines** | ![Two lines with text labels and full rate units](Docs/tray-two-lines.png) |
 | **Two lines compact** | ![Two lines compact with short rate units](Docs/tray-two-lines-compact.png) |
-| **Labels above values** | ![Temperature, CPU, RAM and individual drive readings below their labels, with network arrows](Docs/tray-two-lines-icons.png) |
+| **Labels above values** | ![Temperature, CPU, GPU, RAM and individual drive readings below their labels, with network arrows](Docs/tray-two-lines-icons.png) |
 
 **Icons**, **Full**, **Compact** and **Mini** provide single-row alternatives. On a narrow menu bar, `+N` points to additional values in the dashboard without changing the selected style. Short rate suffixes B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second.
 

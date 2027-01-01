@@ -72,6 +72,9 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 let layout = MenuBarGraphicRenderer.layout(entries: entries(label, value), style: style)
                 return try pixels(MenuBarGraphicRenderer.image(for: layout))
             }
+            if style == .twoLinesIcons {
+                XCTAssertEqual(try render("San", "100%"), try render("SAN", "100%"))
+            }
             let initial = try render("A", "100%")
             let updated = try render("A", "0%")
             let renamed = try render("B", "0%")
@@ -278,11 +281,11 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
             entries.insert(.init(id: "external", label: "SAN", value: rate, widthTemplate: disk.widthTemplate,
                                  symbolName: "externaldrive", showsLabelWithIcon: true), at: 4)
             let layout = MenuBarGraphicRenderer.layout(entries: entries, style: .twoLinesIcons)
-            XCTAssertEqual(layout.size, NSSize(width: 182, height: 22))
+            XCTAssertEqual(layout.size, NSSize(width: 211, height: 22))
             XCTAssertEqual(layout.hiddenCount, 0)
             XCTAssertEqual(layout.columns.flatMap(\.entries).map(\.id), entries.map(\.id))
             XCTAssertEqual(MenuBarGraphicRenderer.previewRows(entries: entries, style: .twoLinesIcons,
-                                                              width: 182).map(\.size), [layout.size])
+                                                              width: 211).map(\.size), [layout.size])
             let rep = try XCTUnwrap(MenuBarGraphicRenderer.image(for: layout).representations
                 .compactMap { $0 as? NSBitmapImageRep }.first { $0.pixelsHigh == 44 })
             for column in layout.columns {
@@ -308,6 +311,39 @@ final class MenuBarGraphicLayoutTests: XCTestCase {
                 }
             }
         }
+    }
+
+    @MainActor
+    func testStackedRateUsesWiderDigitsWithoutMovingHeadingsOrClippingAtEitherScale() throws {
+        var headers = [Int: [UInt8]]()
+        for value in ["0B", "9.9M", "55.2M", "99.9M", "100M", "1023M", "1.0G", "N/A"] {
+            let entry = MenuBarGraphicEntry(id: "disk", label: "Disk", value: value,
+                widthTemplate: ByteRateFormatter.iconRateTemplate, symbolName: "internaldrive")
+            let layout = MenuBarGraphicRenderer.layout(entries: [entry], style: .twoLinesIcons)
+            let image = MenuBarGraphicRenderer.image(for: layout)
+            for rep in image.representations.compactMap({ $0 as? NSBitmapImageRep }) {
+                let scale = rep.pixelsHigh / 22
+                let midY = rep.pixelsHigh / 2
+                var heading = [UInt8]()
+                var ink = [Int]()
+                for x in 0..<rep.pixelsWide {
+                    for y in 0..<midY {
+                        heading.append(UInt8(255 * (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)))
+                        if (rep.colorAt(x: x, y: y + midY)?.alphaComponent ?? 0) > 0.2 { ink.append(x) }
+                    }
+                }
+                XCTAssertEqual(heading, headers[scale, default: heading], value)
+                headers[scale] = heading
+                let left = try XCTUnwrap(ink.first)
+                let right = try XCTUnwrap(ink.last)
+                XCTAssertGreaterThanOrEqual(left, scale, value)
+                XCTAssertLessThan(right, rep.pixelsWide - scale, value)
+                if value == "55.2M" {
+                    XCTAssertGreaterThanOrEqual(right - left + 1, 28 * scale)
+                }
+            }
+        }
+        XCTAssertEqual(Set(headers.keys), [1, 2])
     }
 
     @MainActor

@@ -20,7 +20,7 @@ struct HistoryChart: View {
             if let peak = plot.peak ?? points.last(where: { $0.time >= plot.start && $0.time <= end }) { onSelect(peak) }
         } label: {
             Canvas { context, size in
-                let fixedRange = metric == .cpu || metric == .memory
+                let fixedRange = metric == .cpu || metric == .gpu || metric == .memory
                 let upper = fixedRange ? 100 : max(plot.peak?.reading.value ?? 0, 1)
                 let height = max(size.height - 4, 1)
                 var trace = Path()
@@ -234,7 +234,7 @@ struct HistoryInspector: View {
         let metric = selection.metric
         let time = selection.point.time
         guard history.wasOpen(at: time) else { return "Application data was not collected while the panel was closed." }
-        guard metric != .cpuTemp && metric != .externalDisk else { return "Per-application measurements are unavailable for this resource." }
+        guard metric != .gpu && metric != .cpuTemp && metric != .externalDisk else { return "Per-application measurements are unavailable for this resource." }
         guard let measurement = history.attribution(for: metric, at: time),
               let leader = measurement.leaders[metric] else { return "No application measurement for this interval." }
         let label = measurement.wallEnd.formatted(date: .omitted, time: .standard)
@@ -261,7 +261,7 @@ struct HistoryInspector: View {
         case .warmingUp: return "Warming up"
         case .measured(let value):
             switch metric {
-            case .cpu, .memory: return value.formatted(.number.precision(.fractionLength(1))) + "%"
+            case .cpu, .gpu, .memory: return value.formatted(.number.precision(.fractionLength(1))) + "%"
             case .cpuTemp: return String(format: "%.1f °C", value)
             case .network, .disk, .externalDisk: return ByteRateFormatter.string(for: value)
             }

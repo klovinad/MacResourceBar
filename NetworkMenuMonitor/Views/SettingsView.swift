@@ -227,11 +227,14 @@ struct MenuBarEditor: View {
 
     @ViewBuilder private var preview: some View {
         if let style = viewModel.menuBarLabelStyle.graphicStyle {
-            let scale: CGFloat = 1.25
+            let minimumScale: CGFloat = style == .twoLinesIcons ? 1 : 1.25
             let rows = MenuBarGraphicRenderer.previewRows(
                 entries: viewModel.menuBarGraphicEntries(for: viewModel.menuBarLabelStyle),
-                style: style, width: previewWidth / scale
+                style: style, width: previewWidth / minimumScale
             )
+            // Use spare room for magnification before wrapping the network pair.
+            let widest = rows.map { $0.size.width }.max() ?? 1
+            let scale = min(1.25, max(minimumScale, previewWidth / max(widest, 1)))
             VStack(spacing: 4) {
                 ForEach(rows.indices, id: \.self) { index in
                     Image(nsImage: MenuBarGraphicRenderer.image(for: rows[index]))
@@ -351,6 +354,7 @@ private extension MenuBarViewModel.TrayMetric {
     var symbol: String {
         switch self {
         case .cpu: "cpu"
+        case .gpu: "display"
         case .cpuTemp: "thermometer.medium"
         case .memory: "memorychip"
         case .disk: "internaldrive"
@@ -376,6 +380,7 @@ private struct MetricToggleStyle: ToggleStyle {
     private var metricColor: Color {
         switch metric {
         case .cpu: LoadMetric.cpu.color(colorScheme)
+        case .gpu: colorScheme == .dark ? Color(red: 0.6, green: 0.78, blue: 1) : .indigo
         case .memory: LoadMetric.memory.color(colorScheme)
         case .network: LoadMetric.network.color(colorScheme)
         case .disk, .externalDisk: LoadMetric.disk.color(colorScheme)

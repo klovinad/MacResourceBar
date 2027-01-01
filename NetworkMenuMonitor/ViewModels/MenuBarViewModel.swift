@@ -50,6 +50,7 @@ final class MenuBarViewModel: ObservableObject {
     enum TrayMetric: String, CaseIterable, Identifiable {
         case network
         case cpu
+        case gpu
         case cpuTemp
         case memory
         case disk
@@ -61,6 +62,7 @@ final class MenuBarViewModel: ObservableObject {
             switch self {
             case .network: "Network"
             case .cpu: "CPU"
+            case .gpu: "GPU"
             case .cpuTemp: "CPU Temp"
             case .memory: "Memory"
             case .disk: "Disk"
@@ -108,7 +110,7 @@ final class MenuBarViewModel: ObservableObject {
             switch self {
             case .twoLines: "Two rows in each column. Network download and upload stay together."
             case .twoLinesCompact: "Two rows with short units and closer columns. B / K / M / G / T mean bytes / KB / MB / GB / TB per second."
-            case .twoLinesIcons: "Each reading sits below its label. Mac is the internal drive. Network arrows show download and upload. B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second."
+            case .twoLinesIcons: "Each reading sits below its label. MAC is the internal drive. Network arrows show download and upload. B / K / M / G / T / P mean bytes / KB / MB / GB / TB / PB per second."
             case .icons: "One row with larger values followed by resource icons."
             case .full: "Readable labels with compact rates."
             case .compact: "Short labels with clear separators."
@@ -151,6 +153,7 @@ final class MenuBarViewModel: ObservableObject {
     @Published private(set) var perAppStatusMessage: String?
     @Published private(set) var settingsErrorMessage: String?
     @Published private(set) var cpuUsagePercent: Double = 0
+    @Published private(set) var gpuUsagePercent: Double?
     @Published private(set) var memoryUsagePercent: Double = 0
     @Published private(set) var diskActivityMBPerSecond: Double = 0
     @Published private(set) var cpuTemperatureCelsius: Double?
@@ -357,6 +360,7 @@ final class MenuBarViewModel: ObservableObject {
         } else {
             diskMetricIsAvailable = false
         }
+        gpuUsagePercent = sample.gpuUsagePercent
         cpuTemperatureCelsius = sample.cpuTemperatureCelsius
         compressedMemoryBytes = sample.compressedMemoryBytes
         swapUsedBytes = sample.swapUsedBytes
@@ -699,6 +703,9 @@ final class MenuBarViewModel: ObservableObject {
                         value: networkTotalsLastUpdatedAt == nil ? "N/A" : networkRate(totalUploadBytesPerSecond),
                         widthTemplate: networkTemplate, symbolName: "arrow.up", pairID: "network")
                 ]
+            case .gpu:
+                return [MenuBarGraphicEntry(id: metric.rawValue, label: "GPU", value: formattedGPUUsage,
+                    widthTemplate: "100%", symbolName: "display")]
             case .cpu:
                 return [MenuBarGraphicEntry(id: metric.rawValue, label: "CPU", value: formattedCPUUsage,
                     widthTemplate: "100%", symbolName: "cpu")]
@@ -752,6 +759,10 @@ final class MenuBarViewModel: ObservableObject {
 
     func menuBarComponentSeparator(for style: MenuBarLabelStyle) -> String {
         " "
+    }
+
+    var formattedGPUUsage: String {
+        gpuUsagePercent.map { percentString($0) } ?? "N/A"
     }
 
     var formattedCPUUsage: String {
@@ -1166,6 +1177,9 @@ final class MenuBarViewModel: ObservableObject {
                     widthTemplate: "C 999%"
                 )
             ]
+        case .gpu:
+            let text = gpuUsagePercent.map { miniGaugeText(prefix: "G", value: $0, suffix: "%") } ?? "G N/A"
+            return [MenuBarDisplaySlot(id: metric.rawValue, text: text, widthTemplate: "G 999%")]
         case .cpuTemp:
             return [
                 MenuBarDisplaySlot(
@@ -1276,6 +1290,8 @@ final class MenuBarViewModel: ObservableObject {
             case .full, .compact: return ["CPU 100%"]
             case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .icons: return ["C 100%"]
             }
+        case .gpu:
+            return [style == .full || style == .compact ? "GPU 100%" : "G 100%"]
         case .cpuTemp:
             switch style {
             case .full: return ["Temp 100°C"]
@@ -1370,6 +1386,9 @@ final class MenuBarViewModel: ObservableObject {
             case .mini, .twoLines, .twoLinesCompact, .twoLinesIcons, .icons:
                 return [String(format: "C%.0f%%", cpuUsagePercent)]
             }
+        case .gpu:
+            let prefix = style == .full || style == .compact ? "GPU " : "G"
+            return [prefix + formattedGPUUsage]
         case .cpuTemp:
             guard let cpuTemperatureCelsius else {
                 switch style {
@@ -1539,6 +1558,9 @@ final class MenuBarViewModel: ObservableObject {
                 "Network download \(ByteRateFormatter.networkCardRate(for: totalDownloadBytesPerSecond)), "
                     + "upload \(ByteRateFormatter.networkCardRate(for: totalUploadBytesPerSecond))"
             ]
+        case .gpu:
+            guard let gpuUsagePercent else { return ["GPU unavailable"] }
+            return [String(format: "GPU %.0f percent", gpuUsagePercent)]
         case .cpu:
             guard cpuMetricIsAvailable else { return ["CPU unavailable"] }
             return [String(format: "CPU %.0f percent", cpuUsagePercent)]
@@ -1670,6 +1692,7 @@ final class MenuBarViewModel: ObservableObject {
 
         var options: SystemMetricsMonitor.CollectionOptions = [.cpu, .memory, .disk]
         let selected = Set(selectedTrayMetrics)
+        if selected.contains(.gpu) { options.insert(.gpu) }
         if selected.contains(.cpuTemp) { options.insert(.temperature) }
         if selected.contains(.externalDisk) { options.insert(.externalDisks) }
         systemMetricsMonitor.setCollectionOptions(options)
@@ -1717,6 +1740,7 @@ final class MenuBarViewModel: ObservableObject {
                            at: sample.timestamp, cadence: cadence ?? sampleCadence, wallTime: sample.wallTime)
         }
         record(.cpu, sample.cpuUsagePercent, warming: sample.cpuIsWarmingUp)
+        record(.gpu, sample.gpuUsagePercent)
         record(.memory, sample.memoryUsagePercent)
         record(.disk, sample.diskActivityMBPerSecond.map { $0 * 1024 * 1024 }, warming: sample.diskIsWarmingUp)
         if sample.temperatureWasPolled || sample.cpuTemperatureCelsius == nil {
@@ -1738,7 +1762,7 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private static func normalizedTrayMetricOrder(from metrics: [TrayMetric]) -> [TrayMetric] {
-        let defaultOrder: [TrayMetric] = [.cpu, .memory, .cpuTemp, .disk, .externalDisk, .network]
+        let defaultOrder: [TrayMetric] = [.cpu, .gpu, .memory, .cpuTemp, .disk, .externalDisk, .network]
         var ordered: [TrayMetric] = []
 
         for metric in metrics where !ordered.contains(metric) {
@@ -1746,7 +1770,11 @@ final class MenuBarViewModel: ObservableObject {
         }
 
         for metric in defaultOrder where !ordered.contains(metric) {
-            ordered.append(metric)
+            if metric == .gpu, let cpu = ordered.firstIndex(of: .cpu) {
+                ordered.insert(.gpu, at: cpu + 1)
+            } else {
+                ordered.append(metric)
+            }
         }
 
         return ordered

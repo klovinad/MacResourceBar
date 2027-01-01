@@ -158,9 +158,9 @@ enum MenuBarGraphicRenderer {
                         let rowY = column.stacksLabel ? 11 : rowOrigin(index, in: column)
                         let stacked = layout.style == .twoLinesIcons
                         let x = labelOrigin(in: column, style: layout.style)
-                        let font = stacked ? captionFont(for: entry) : smallFont
+                        let font = stacked ? headingFont : smallFont
                         let label = stacked ? caption(for: entry) : entry.label
-                        context.setAlpha(column.stacksLabel ? 0.8 : 1)
+                        context.setAlpha(column.stacksLabel ? 0.9 : 1)
                         draw(label, font: font, x: x, rowY: rowY, rowHeight: 11, context: context)
                     }
                 }
@@ -214,11 +214,7 @@ enum MenuBarGraphicRenderer {
     }
 
     private static func caption(for entry: MenuBarGraphicEntry) -> String {
-        entry.symbolName == "internaldrive" ? "Mac" : entry.label
-    }
-
-    private static func captionFont(for entry: MenuBarGraphicEntry) -> NSFont {
-        entry.symbolName == "thermometer.medium" ? condensedFont : headingFont
+        entry.symbolName == "internaldrive" ? "MAC" : entry.label.uppercased()
     }
 
     static func labelOrigin(in column: Column, style: Style) -> CGFloat {
@@ -234,19 +230,22 @@ enum MenuBarGraphicRenderer {
         return column.x + column.width - (trailing ? column.labelWidth + style.labelGap : 0)
     }
 
-    // SF Condensed has proportional digits. Keep a fixed grid, even as the suffix changes.
-    // The highest rate is 1024T and the largest percentage is 100%, so the extra leading
-    // digit in either case can only be a 1. Fan speeds need all five full digit slots.
-    private static let digitSlot: CGFloat = 5.25
-    private static let unitSlot: CGFloat = 7.25
+    // Use fixed advances in every sample, even across a change of rate unit.
+    // Only 100%/100° and rates from 1000 to 1024 need the narrower leading 1.
+    private static let digitSlot: CGFloat = 6.25
+    private static let leadingOneSlot: CGFloat = 4.5
+    private static let decimalSlot: CGFloat = 3.25
+    private static let unitSlot: CGFloat = 8.5
 
     private static func readingWidth(_ entry: MenuBarGraphicEntry) -> CGFloat {
         switch entry.widthTemplate {
-        case ByteRateFormatter.iconRateTemplate: return 4 + 3 * digitSlot + unitSlot
-        case "100%": return 22
-        case "100°": return 20
+        case ByteRateFormatter.iconRateTemplate:
+            return leadingOneSlot + 3 * digitSlot + unitSlot
+        case "100%", "100°":
+            let suffix = String(entry.widthTemplate.suffix(1))
+            return leadingOneSlot + 2 * digitSlot + glyphRun(suffix, font: readingFont).advance
         case "30000": return 5 * digitSlot
-        default: return valueWidth(for: entry, font: condensedFont, fixed: true)
+        default: return valueWidth(for: entry, font: readingFont, fixed: true)
         }
     }
 
@@ -256,24 +255,24 @@ enum MenuBarGraphicRenderer {
         var digits = entry.value[...]
         var cursor = end
         func put(_ text: String, at x: CGFloat) {
-            draw(text, font: condensedFont, x: x, rowY: rowY, rowHeight: 11, context: context)
+            draw(text, font: readingFont, x: x, rowY: rowY, rowHeight: 11, context: context)
         }
         guard entry.value != "N/A", rate || gauge || entry.widthTemplate == "30000" else {
-            put(entry.value, at: end - glyphRun(entry.value, font: condensedFont).advance)
+            put(entry.value, at: end - glyphRun(entry.value, font: readingFont).advance)
             return
         }
         if (rate || gauge), let suffix = digits.popLast() {
             let unit = String(suffix)
-            cursor -= rate ? unitSlot : glyphRun(unit, font: condensedFont).advance
+            cursor -= rate ? unitSlot : glyphRun(unit, font: readingFont).advance
             put(unit, at: cursor)
         }
         for (index, character) in digits.reversed().enumerated() {
             let glyph = String(character)
-            let advance = glyphRun(glyph, font: condensedFont).advance
+            let advance = glyphRun(glyph, font: readingFont).advance
             let slot: CGFloat
             switch character {
-            case ".": slot = 2.5
-            case "1" where (rate && index == 3) || (gauge && index == 2): slot = 4
+            case ".": slot = decimalSlot
+            case "1" where (rate && index == 3) || (gauge && index == 2): slot = leadingOneSlot
             default: slot = character.isNumber ? digitSlot : advance
             }
             cursor -= slot
@@ -294,7 +293,7 @@ enum MenuBarGraphicRenderer {
             let width: CGFloat
             if style.isTwoLines {
                 labelWidth = entries.map {
-                    stacked ? textWidth(caption(for: $0), font: captionFont(for: $0)) : textWidth($0.label, font: font)
+                    stacked ? textWidth(caption(for: $0), font: headingFont) : textWidth($0.label, font: font)
                 }.max() ?? 0
                 let reserved = entries.map {
                     stacked ? readingWidth($0) : valueWidth(for: $0, font: font, fixed: true)
@@ -319,8 +318,8 @@ enum MenuBarGraphicRenderer {
     }
 
     private static let smallFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-    private static let condensedFont = NSFont.systemFont(ofSize: 10, weight: .medium, width: .condensed)
-    private static let headingFont = NSFont.systemFont(ofSize: 10, weight: .medium, width: .init(rawValue: -0.1))
+    private static let readingFont = NSFont.systemFont(ofSize: 10.5, weight: .medium, width: .init(rawValue: -0.1))
+    private static let headingFont = NSFont.systemFont(ofSize: 10, weight: .medium)
     private static let largeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
     private static func font(for style: Style) -> NSFont {
